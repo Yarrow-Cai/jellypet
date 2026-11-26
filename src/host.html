@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>JellyPet</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+    #pet { border: 0; width: 100%; height: 100%; background: transparent; display: block; }
+  </style>
+</head>
+<body>
+  <iframe id="pet" src="../pet/index.html" allowtransparency="true"></iframe>
+  <script>
+    const frame = document.getElementById('pet');
+
+    // 点击穿透：透明区不挡桌面，只有宠物热区接管鼠标
+    let regions = [];
+    let bodyRect = null;
+    let lastPointer = null;
+    let ignoring = null;
+    let lastPointerAt = Date.now();
+    let offset = { x: 0, y: 0 };
+    let passthroughEnabled = true;
+
+    function inRect(p, r, pad = 0) {
+      return p.x >= r.x - pad && p.y >= r.y - pad && p.x <= r.x + r.width + pad && p.y <= r.y + r.height + pad;
+    }
+
+    function insideAny(p) {
+      // 宠物本体：用运行时给的真实 bounds，不再拍脑袋画圆
+      if (bodyRect && inRect(p, bodyRect, 8)) return true;
+      // 任务气泡 / 收起按钮等热区
+      return regions.some((r) => inRect(p, r, 2));
+    }
+
+    function updateHitTest(p) {
+      if (!p) return;
+      lastPointerAt = Date.now();
+      const ignore = passthroughEnabled ? !insideAny(p) : false;
+      if (ignore !== ignoring) {
+        ignoring = ignore;
+        window.jp.setIgnoreMouse(ignore);
+      }
+    }
+
+    window.addEventListener('mousemove', (e) => {
+      lastPointer = { x: e.clientX, y: e.clientY };
+      lastPointerAt = Date.now();
+      updateHitTest(lastPointer);
+    });
+    // 默认整窗可交互（拖得动、点得到）；加 --passthrough 才启用透明区穿透
+    // 默认穿透：透明区不挡桌面；鼠标进到球/气泡才接管
+    window.jp.setIgnoreMouse(true);
+    ignoring = true;
+
+    // 兜底：穿透状态下若 2.5 秒没有指针消息（转发失灵），自动恢复可交互，绝不把人锁死
+    setInterval(() => {
+      if (ignoring && Date.now() - lastPointerAt > 2500) {
+        window.jp.setIgnoreMouse(false);
+        ignoring = false;
+      }
+    }, 1000);
+
+    // 开启宠物自带的贴边/爬边能力
+    frame.addEventListener('load', () => {
+      post({ type: 'daimon-pet:edge-stick', enabled: true });
+      post({ type: 'daimon-pet:edge-crawl', enabled: true });
+    });
+
+    setTimeout(() => {
+      const r = frame.getBoundingClientRect();
+      console.log('[host] frame=' + JSON.stringify({x:r.x,y:r.y,w:r.width,h:r.height}) + ' win=' + innerWidth + 'x' + innerHeight + ' body=' + JSON.stringify(bodyRect) + ' off=' + JSON.stringify(offset));
+    }, 3200);
+
+    // 管理面板里开关“点击穿透”
+    window.jp.onPassthrough((on) => {
+      passthroughEnabled = on !== false;
+      if (!passthroughEnabled) { window.jp.setIgnoreMouse(false); ignoring = false; }
+    });
+
+    // 全局光标 → 换算成宠物页坐标，再交给 setCursor（眼睛全程跟手）
+    window.jp.onCursor(async (pt) => {
+      const { bounds } = await window.jp.getBounds();
+      const cx = pt.x - bounds.x - offset.x;
+      const cy = pt.y - bounds.y - offset.y;
+      const inside = !!(bodyRect && cx >= bodyRect.x - 6 && cy >= bodyRect.y - 6 &&
+        cx <= bodyRect.x + bodyRect.width + 6 && cy <= bodyRect.y + bodyRect.height + 6);
+      post({ type: 'jellypet:cursor', clientX: cx, clientY: cy, screenX: pt.x, screenY: pt.y, inside });
+    });
+
+    // 右键菜单改大小 → 通知宠物按比例缩放
+    window.jp.onScale((scale) => post({ type: 'daimon-pet:display-scale', scale }));
+
+    // 窗口被系统夹住时，主进程用内容偏移补足，宠物才真正贴得到边
+    window.jp.onOffset((off) => {
+      offset = off || { x: 0, y: 0 };
+      frame.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
+    });
+
+    // 主进程状态 → 宠物页
+    window.jp.onStatus((status) => {
+      try { frame.contentWindow.postMessage({ type: 'jellypet:status', status }, '*'); } catch {}
+    });
+
+    function post(msg) {
+      try { frame.contentWindow.postMessage(msg, '*'); } catch {}
+    }
+
+    // 宠物页 → 宿主
+    window.addEventListener('message', async (ev) => {
+      const d = ev.data;
+      if (!d || typeof d.type !== 'string') return;
+
+      if (d.type === 'daimon-pet:window-op') {
+        console.log('[host] op=' + d.op + ' ' + JSON.stringify(d).slice(0, 160));
+        const info = await window.jp.getBounds();
+        let res = { ok: true };
+        switch (d.op) {
+          case 'get-state':
+            res.state = {
+              position: { x: info.bounds.x, y: info.bounds.y },
+              size: { width: info.bounds.width, height: info.bounds.height },
+              workArea: info.workArea,
+              anchor: { xRatio: 0.5, bottomRatio: 1 },
+              displaySize: Math.min(info.bounds.width, info.bounds.height),
+              edgeStickEnabled: true,
+              edgeCrawlEnabled: true,
+              ...(info.dockSide ? { dockSide: info.dockSide } : {})
+            };
+            break;
+          case 'set-position':
+            window.jp.move(d.x, d.y);
+            break;
+          case 'set-layout':
+            window.jp.move(d.x, d.y);
+            break;
+          case 'set-anchor':
+          case 'set-dock-side':
+          case 'open-work':
+            break;
+          default:
+            res = { ok: false, error: 'unsupported op: ' + d.op };
+        }
+        post({ type: 'daimon-pet:window-op-result', id: d.id, ...res });
+        return;
+      }
+
+      if (d.type === 'jellypet:test-jump') {
+        post({ type: 'jellypet:test-jump' });
+        return;
+      }
+      if (d.type === 'jellypet:test-stick') {
+        post(d);
+        return;
+      }
+
+      if (d.type === 'jellypet:drag-start') {
+        window.jp.dragStart();
+        // 拖动期间不穿透，避免指针滑出球体后事件被甩给桌面
+        if (ignoring) { window.jp.setIgnoreMouse(false); ignoring = false; }
+        return;
+      }
+
+      if (d.type === 'jellypet:drag') {
+        console.log('[host] drag ' + d.dx + ',' + d.dy);
+        window.jp.dragBy(d.dx, d.dy);
+        return;
+      }
+
+      if (d.type === 'jellypet:drag-end') {
+        post({ type: 'daimon-pet:edge-stick', enabled: true });
+        post({ type: 'daimon-pet:pointer-presence', inside: true });
+        const side = await window.jp.snap();
+        console.log('[host] snap side=' + JSON.stringify(side));
+        if (side) {
+          post({ type: 'daimon-pet:pointer-presence', inside: true });
+          post({ type: 'daimon-pet:display-scale', scale: 1 });
+          post({ type: 'jellypet:snap-done', side });
+        }
+        return;
+      }
+
+
+      if (d.type === 'daimon-pet:interactive-region') {
+        regions = Array.isArray(d.hitRegions) ? d.hitRegions : [];
+        if (Array.isArray(d.dragRect)) regions = regions.concat(d.dragRect);
+        if (window.__JP_DEBUG) console.log('[host] regions=' + regions.length + ' ' + JSON.stringify(regions).slice(0, 200));
+        updateHitTest(lastPointer);
+        return;
+      }
+      if (d.type === 'jellypet:body') {
+        if (window.__JP_DEBUG && !window.__jpBodyLogged) { window.__jpBodyLogged = true; console.log('[host] body=' + JSON.stringify(d.rect)); }
+        bodyRect = d.rect || null;
+        if (bodyRect) window.jp.bodyRect(bodyRect);
+        if (bodyRect) {
+          // 球体在窗口内的位置变化后，热区随之更新
+          updateHitTest(lastPointer || { x: bodyRect.x + bodyRect.width / 2, y: bodyRect.y + bodyRect.height / 2 });
+        }
+        return;
+      }
+
+      if (d.type === 'jellypet:pointer' || d.type === 'jellypet:hover') {
+        lastPointer = { x: d.clientX, y: d.clientY };
+        updateHitTest(lastPointer);
+        return;
+      }
+    });
+  </script>
+</body>
+</html>

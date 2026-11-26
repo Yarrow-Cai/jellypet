@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>JellyPet 管理</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 22px 22px 28px;
+    font: 13px/1.5 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+    background: #16171b; color: #e9eaf0;
+    -webkit-user-select: none; user-select: none;
+  }
+  h1 { font-size: 15px; margin: 0 0 2px; letter-spacing: .02em; }
+  .sub { color: #7d808c; font-size: 11px; margin-bottom: 18px; }
+  .card { background: #1e2026; border: 1px solid #2b2e36; border-radius: 10px; padding: 14px 14px 6px; margin-bottom: 12px; }
+  .card h2 { font-size: 11px; font-weight: 600; color: #8a8e9b; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 10px; }
+  .row { display: flex; align-items: center; justify-content: space-between; padding: 7px 0; }
+  .row + .row { border-top: 1px solid #24262d; }
+  .label { color: #d3d5dd; }
+  .hint { color: #6f7381; font-size: 11px; margin-top: 2px; }
+  select {
+    background: #262932; color: #e9eaf0; border: 1px solid #343845; border-radius: 7px;
+    padding: 5px 8px; font-size: 12px; outline: none;
+  }
+  .seg { display: flex; gap: 4px; }
+  .seg button {
+    background: #262932; color: #b7bac6; border: 1px solid #343845; border-radius: 7px;
+    padding: 5px 10px; font-size: 12px; cursor: pointer;
+  }
+  .seg button.on { background: #3a5cff; border-color: #3a5cff; color: #fff; }
+  .switch { position: relative; width: 40px; height: 23px; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; background: #343845; border-radius: 999px;
+    transition: background .18s; cursor: pointer;
+  }
+  .slider::before {
+    content: ""; position: absolute; width: 17px; height: 17px; left: 3px; top: 3px;
+    background: #fff; border-radius: 50%; transition: transform .18s;
+  }
+  .switch input:checked + .slider { background: #3a5cff; }
+  .switch input:checked + .slider::before { transform: translateX(17px); }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; padding-bottom: 8px; }
+  button.act {
+    background: #262932; color: #d3d5dd; border: 1px solid #343845; border-radius: 8px;
+    padding: 7px 12px; font-size: 12px; cursor: pointer;
+  }
+  button.act:hover { background: #2e323d; }
+  button.act.primary { background: #3a5cff; border-color: #3a5cff; color: #fff; }
+  button.act.danger { color: #ff8a8a; border-color: #4a2f33; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #8a8e9b; }
+  .foot { color: #5b5f6b; font-size: 11px; text-align: center; margin-top: 14px; }
+</style>
+</head>
+<body>
+  <h1>JellyPet 管理</h1>
+  <div class="sub">果冻桌宠 · 本地宿主</div>
+
+  <div class="card">
+    <h2>外观</h2>
+    <div class="row">
+      <div>
+        <div class="label">大小</div>
+        <div class="hint">窗口与宠物同步缩放</div>
+      </div>
+      <div class="seg" id="sizeSeg">
+        <button data-scale="0.75">75%</button>
+        <button data-scale="1">100%</button>
+        <button data-scale="1.25">125%</button>
+        <button data-scale="1.5">150%</button>
+      </div>
+    </div>
+    <div class="row">
+      <div><div class="label">窗口置顶</div><div class="hint">始终浮在其他窗口之上</div></div>
+      <label class="switch"><input type="checkbox" id="alwaysOnTop" /><span class="slider"></span></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>交互</h2>
+    <div class="row">
+      <div><div class="label">贴边吸附</div><div class="hint">松手时自动贴到最近的屏幕边</div></div>
+      <label class="switch"><input type="checkbox" id="snap" /><span class="slider"></span></label>
+    </div>
+    <div class="row">
+      <div><div class="label">点击穿透</div><div class="hint">透明区域不挡桌面；关掉后整窗可点</div></div>
+      <label class="switch"><input type="checkbox" id="passthrough" /><span class="slider"></span></label>
+    </div>
+    <div class="row">
+      <div><div class="label">开机自启</div><div class="hint">登录后自动运行</div></div>
+      <label class="switch"><input type="checkbox" id="autoLaunch" /><span class="slider"></span></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>状态测试</h2>
+    <div class="btns" style="padding-top:4px">
+      <button class="act" data-state="idle">idle</button>
+      <button class="act" data-state="working">working</button>
+      <button class="act" data-state="waiting">waiting</button>
+      <button class="act" data-state="failed">failed</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>窗口</h2>
+    <div class="btns">
+      <button class="act primary" id="reset">重置位置</button>
+      <button class="act" id="hide">隐藏 / 显示</button>
+      <button class="act danger" id="quit">退出 JellyPet</button>
+    </div>
+    <div class="row" style="border:0">
+      <div class="mono" id="info">读取中…</div>
+    </div>
+  </div>
+
+  <div class="foot">状态接口 POST http://127.0.0.1:19527/state</div>
+
+<script src="settings.js"></script>
+</body>
+</html>

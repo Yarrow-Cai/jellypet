@@ -1,0 +1,14 @@
+{
+  "name": "jellypet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "JellyPet（果冻）—— 给 Kimi 的 Three.js 3D 桌宠套一个独立宿主壳",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "electron": "^45.5.0"
+  }
+}
