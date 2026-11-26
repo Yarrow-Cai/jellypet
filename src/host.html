@@ -145,6 +145,14 @@
         return;
       }
 
+      if (d.type === 'jellypet:probe-result') {
+        console.log('[probe] base=' + JSON.stringify(d.base) + ' grown=' + JSON.stringify(d.grown));
+        return;
+      }
+      if (d.type === 'jellypet:probe-canvas') {
+        post(d);
+        return;
+      }
       if (d.type === 'jellypet:test-jump') {
         post({ type: 'jellypet:test-jump' });
         return;
@@ -192,6 +200,7 @@
         if (window.__JP_DEBUG && !window.__jpBodyLogged) { window.__jpBodyLogged = true; console.log('[host] body=' + JSON.stringify(d.rect)); }
         bodyRect = d.rect || null;
         if (bodyRect) window.jp.bodyRect(bodyRect);
+        if (d.canvas) window.jp.canvasRect(d.canvas);
         if (bodyRect) {
           // 球体在窗口内的位置变化后，热区随之更新
           updateHitTest(lastPointer || { x: bodyRect.x + bodyRect.width / 2, y: bodyRect.y + bodyRect.height / 2 });

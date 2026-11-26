@@ -31,6 +31,34 @@
     if (d.type === 'jellypet:status' && statusCb) {
       statusCb(d.status);
     }
+    if (d.type === 'jellypet:probe-canvas') {
+      (async () => {
+        const el = document.getElementById('pet-three');
+        const h = window.__jpHandle;
+        const measure = async () => {
+          const rect = el.getBoundingClientRect();
+          const b0 = h.getBodyBounds();
+          try { window.__daimonPetDebug?.command('action', 'jump'); } catch (e) {}
+          let minY = b0.y;
+          const t0 = performance.now();
+          while (performance.now() - t0 < 1300) {
+            const b = h.getBodyBounds();
+            if (b.y < minY) minY = b.y;
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          return { canvasTop: Math.round(rect.top), canvasH: Math.round(rect.height), ballY: Math.round(b0.y), ballH: Math.round(b0.height), jumpTop: Math.round(minY) };
+        };
+        const base = await measure();
+        // 试着把画布加高 1.9 倍
+        el.style.contain = 'none';
+        el.style.height = Math.round(el.getBoundingClientRect().width * 1.9) + 'px';
+        try { h.resize(); } catch (e) {}
+        await new Promise((r) => setTimeout(r, 500));
+        const grown = await measure();
+        parent.postMessage({ type: 'jellypet:probe-result', base, grown }, '*');
+      })();
+      return;
+    }
     if (d.type === 'jellypet:test-jump') {
       try { window.__daimonPetDebug?.command?.('action', 'jump'); } catch (e) {}
       return;
@@ -147,7 +175,8 @@
           window.__jpKeysLogged = true;
           console.log('[shim] handle keys=' + Object.keys(window.__jpHandle || {}).join(','));
         }
-        parent.postMessage({ type: 'jellypet:body', rect: bodyRect }, '*');
+        const cv = document.getElementById('pet-three')?.getBoundingClientRect();
+        parent.postMessage({ type: 'jellypet:body', rect: bodyRect, canvas: cv ? { x: cv.left, y: cv.top, width: cv.width, height: cv.height } : null }, '*');
       }
     } catch (e) {}
   }, 150);

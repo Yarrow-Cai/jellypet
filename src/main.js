@@ -27,7 +27,7 @@ let lastState = 'idle';
 
 // ---------- 配置持久化 ----------
 const CONFIG_PATH = path.join(app.getPath('userData'), 'jellypet-config.json');
-const DEFAULT_CONFIG = { scale: 1, alwaysOnTop: true, snap: true, passthrough: true, autoLaunch: false };
+const DEFAULT_CONFIG = { scale: 1, alwaysOnTop: true, snap: true, passthrough: true, autoLaunch: false, edgeClip: 45 };
 let config = { ...DEFAULT_CONFIG };
 
 function loadConfig() {
@@ -52,14 +52,17 @@ let server = null;
 let webServer = null;
 let dockSide = null;
 let bodyRect = { x: 145, y: 259, width: 73, height: 73 };  // 渲染层上报的球体矩形
+let canvasRect = { x: 58.5, y: 177, width: 243, height: 243 }; // 宠物画布矩形（动画在这块里画）
 let contentOffset = { x: 0, y: 0 };
 let petScale = 1;                        // 窗口被系统夹住时，用内容偏移补足
 
 function clampOffset() {
-  const maxL = -bodyRect.x;
-  const maxR = WIN_W - (bodyRect.x + bodyRect.width);
-  const maxT = -bodyRect.y;
-  const maxB = WIN_H - (bodyRect.y + bodyRect.height);
+  // 允许裁掉画布边缘多少：0=动画绝不裁切，越大球越贴边
+  const m = Number(config.edgeClip) || 0;
+  const maxL = Math.max(-bodyRect.x, -canvasRect.x - m);
+  const maxR = Math.min(WIN_W - (bodyRect.x + bodyRect.width), WIN_W + m - (canvasRect.x + canvasRect.width));
+  const maxT = Math.max(-bodyRect.y, -canvasRect.y - m);
+  const maxB = Math.min(WIN_H - (bodyRect.y + bodyRect.height), WIN_H + m - (canvasRect.y + canvasRect.height));
   contentOffset.x = Math.min(maxR, Math.max(maxL, contentOffset.x));
   contentOffset.y = Math.min(maxB, Math.max(maxT, contentOffset.y));
 }
@@ -166,6 +169,10 @@ function createWindow() {
         await new Promise((r) => setTimeout(r, 300));
         const b2 = win.getBounds();
         console.log(`[jellypet] drag test (${b1.x},${b1.y}) -> (${b2.x},${b2.y}) delta=${b2.x - b1.x},${b2.y - b1.y}`);
+        if (process.env.JP_PROBE) {
+          await win.webContents.executeJavaScript("window.postMessage({type:'jellypet:probe-canvas'},'*')");
+          await new Promise((r) => setTimeout(r, 4500));
+        }
         if (process.argv.includes('--settings')) {
           createSettingsWindow();
           await new Promise((r) => setTimeout(r, 2600));
@@ -180,6 +187,16 @@ function createWindow() {
           console.log('[jellypet] settings capture saved');
           app.quit();
           return;
+        }
+        if (process.env.JP_TOPCAP) {
+          for (let i = 0; i < 34; i++) {
+            await win.webContents.executeJavaScript("window.postMessage({type:'jellypet:drag',dx:0,dy:-40},'*')");
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          await win.webContents.executeJavaScript("window.postMessage({type:'jellypet:drag-end',rect:null},'*')");
+          await new Promise((r) => setTimeout(r, 900));
+          const tb = win.getBounds();
+          console.log('[jellypet] topcap win=' + JSON.stringify(tb) + ' off=' + JSON.stringify(contentOffset) + ' ballTop=' + Math.round(tb.y + bodyRect.y + contentOffset.y));
         }
         if (process.env.JP_FLING) {
           for (let i = 0; i < 10; i++) {
@@ -401,6 +418,10 @@ ipcMain.on('jp:drag-by', (_e, { dx, dy } = {}) => {
   }, 0);
 });
 
+ipcMain.on('jp:canvas-rect', (_e, rect) => {
+  if (rect && rect.width > 0) canvasRect = rect;
+});
+
 ipcMain.on('jp:body-rect', (_e, rect) => {
   if (rect && rect.width > 0) bodyRect = rect;
 });
@@ -475,6 +496,7 @@ function applyConfig() {
     win.setBounds({ x: b.x + b.width - w, y: b.y + b.height - h, width: w, height: h });
   }
   petScale = config.scale;
+  clampOffset(); sendOffset();
   win.setAlwaysOnTop(Boolean(config.alwaysOnTop), 'screen-saver');
   win.webContents.send('jp:scale', config.scale);
   win.webContents.send('jp:passthrough', Boolean(config.passthrough));

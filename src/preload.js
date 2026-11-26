@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('jp', {
     return () => ipcRenderer.removeListener('jp:offset', handler);
   },
   bodyRect: (rect) => ipcRenderer.send('jp:body-rect', rect),
+  canvasRect: (rect) => ipcRenderer.send('jp:canvas-rect', rect),
   onPassthrough: (cb) => {
     const handler = (_e, on) => cb(on);
     ipcRenderer.on('jp:passthrough', handler);

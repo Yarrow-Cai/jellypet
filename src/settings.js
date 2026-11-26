@@ -11,6 +11,7 @@ function render(c) {
   $('snap').checked = !!c.snap;
   $('passthrough').checked = !!c.passthrough;
   $('autoLaunch').checked = !!c.autoLaunch;
+  $('edgeClip').value = String(c.edgeClip ?? 45);
 }
 
 async function refresh() {
@@ -32,6 +33,7 @@ $('alwaysOnTop').addEventListener('change', (e) => apply({ alwaysOnTop: e.target
 $('snap').addEventListener('change', (e) => apply({ snap: e.target.checked }));
 $('passthrough').addEventListener('change', (e) => apply({ passthrough: e.target.checked }));
 $('autoLaunch').addEventListener('change', (e) => apply({ autoLaunch: e.target.checked }));
+$('edgeClip').addEventListener('change', (e) => apply({ edgeClip: Number(e.target.value) }));
 
 document.querySelectorAll('[data-state]').forEach((b) => {
   b.addEventListener('click', () => window.jpSettings.testState(b.dataset.state));
