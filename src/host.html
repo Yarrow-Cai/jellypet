@@ -61,10 +61,10 @@
       }
     }, 1000);
 
-    // 开启宠物自带的贴边/爬边能力
+    // 贴边与爬行已统一由宿主 main.js 接管，关闭原版内置状态机避免轮询冲突
     frame.addEventListener('load', () => {
-      post({ type: 'daimon-pet:edge-stick', enabled: true });
-      post({ type: 'daimon-pet:edge-crawl', enabled: true });
+      post({ type: 'daimon-pet:edge-stick', enabled: false });
+      post({ type: 'daimon-pet:edge-crawl', enabled: false });
     });
 
     setTimeout(() => {
@@ -143,8 +143,8 @@
               workArea: info.workArea,
               anchor: { xRatio: 0.5, bottomRatio: 1 },
               displaySize: Math.min(info.bounds.width, info.bounds.height),
-              edgeStickEnabled: true,
-              edgeCrawlEnabled: true,
+              edgeStickEnabled: false,
+              edgeCrawlEnabled: false,
               ...(info.dockSide ? { dockSide: info.dockSide } : {})
             };
             break;

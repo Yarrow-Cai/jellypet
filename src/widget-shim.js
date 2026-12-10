@@ -204,12 +204,12 @@
   function getStaticPetAnchor() {
     // 使用静态的画布几何位置（#pet-three）而不是每帧呼吸/弹跳的 bodyRect，
     // 这样气泡位置完全稳定，不会随着球体呼吸或弹跳一起上下抖动。
+    // 与 pet/index.html 中的 THREE_PET_BALL_CENTER_FRACTION (0.5) / THREE_PET_BALL_RADIUS_FRACTION (0.125) 对齐。
     const cv = document.getElementById('pet-three')?.getBoundingClientRect();
     if (cv && cv.width > 0 && cv.height > 0) {
       const cx = cv.left + cv.width / 2;
-      // 球体静止中心约在画布底部往上 26% 处，半径约 0.145 * height
-      const ballCy = cv.bottom - cv.height * 0.26;
-      const ballR = Math.min(cv.width, cv.height) * 0.145;
+      const ballCy = cv.bottom - cv.height * 0.5;
+      const ballR = Math.min(cv.width, cv.height) * 0.125;
       return {
         x: cx - ballR,
         y: ballCy - ballR,
@@ -220,7 +220,7 @@
     }
     return {
       x: window.innerWidth / 2 - 36,
-      y: window.innerHeight - 150,
+      y: window.innerHeight - 180,
       width: 72,
       height: 72,
       cx: window.innerWidth / 2
@@ -270,6 +270,17 @@
       const bottomAnchor = Math.max(minT + 60, Math.min(maxB, Math.round(anchor.y - 12)));
       bubble.style.top = 'auto';
       bubble.style.bottom = Math.round(window.innerHeight - bottomAnchor) + 'px';
+    }
+
+    // 同步堆叠背景层（#conversation-stack-layers）的纵向位置，避免与主气泡上下脱节
+    if (stack) {
+      const bubbleRect = bubble.getBoundingClientRect();
+      if (bubbleRect.width > 0 && bubbleRect.height > 0) {
+        stack.style.top = Math.round(bubbleRect.top + 5) + 'px';
+        stack.style.bottom = 'auto';
+        stack.style.width = Math.round(bubbleRect.width) + 'px';
+        stack.style.height = Math.round(bubbleRect.height) + 'px';
+      }
     }
 
     // 折叠角标也用静态锚点夹进屏幕安全区，贴右放球左，贴左放球右

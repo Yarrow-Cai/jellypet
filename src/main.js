@@ -222,7 +222,7 @@ function patchPetJs(buf) {
   if (code.includes(eyeShiftAnchor)) {
     code = code.replace(
       eyeShiftAnchor,
-      eyeShiftAnchor + '\n        faceWorld.xy += vec2(-slimeAxis.y, slimeAxis.x) * dockRock * slimeAnchorR * slimeBlend;'
+      eyeShiftAnchor + '\n        float faceD = dot(faceWorld.xy - modelMatrix[3].xy, slimeAxis);\n        faceWorld.xy += vec2(-slimeAxis.y, slimeAxis.x) * dockRock * max(0.0, slimeAnchorR - faceD) * slimeBlend;'
     );
   }
   const handleAnchor = 'debugSlimeOverride(B){Y||(_e=B,n.noteActivity())}';
@@ -639,22 +639,23 @@ setInterval(() => {
   const speed = 10 + 78 * lunge;         // px/s：慢蓄力、快扑出，形成真实寸动感
 
   // 计算 shader 剪切方向：dockRock 沿 vec2(-slimeAxis.y, slimeAxis.x) 剪切
-  // 贴底(ax=0,ay=-1) 时切向为 (+1,0)，右移 dir=+1；贴顶(ay=+1) 切向 (-1,0)，需反号
-  // 贴右(ax=+1,ay=0) 时切向 (0,+1) 向上，屏幕 Y 向下故 dir=+1(下移) 需反号；贴左(ax=-1) 切向 (0,-1) 向下
+  // 注意 dockSide 是屏幕坐标（Y 向下：贴底 y=+1，贴顶 y=-1），pet.js 里 slimeAxis.y = -dockSide.y
+  // 贴底(dockSide.y>0 => slimeAxis.y=-1) 切向 (+1,0)，右移 dir=+1 需正号；贴顶(dockSide.y<0) 切向 (-1,0)，需反号
+  // 贴右(dockSide.x>0) 切向 (0,+1) 向上，屏幕 Y 向下故 dir=+1(下移) 需反号；贴左(dockSide.x<0) 切向 (0,-1) 向下
   const isHorizEdge = dockSide.y !== 0;
   let rockSign = 1;
-  if (dockSide.y < 0) rockSign = crawlState.dir;
-  else if (dockSide.y > 0) rockSign = -crawlState.dir;
+  if (dockSide.y > 0) rockSign = crawlState.dir;
+  else if (dockSide.y < 0) rockSign = -crawlState.dir;
   else if (dockSide.x > 0) rockSign = -crawlState.dir;
   else if (dockSide.x < 0) rockSign = crawlState.dir;
 
   crawlState.motionActive = true;
   sendFx({
     crawlMotion: {
-      rock: rockSign * (0.28 * lunge + 0.14 * Math.sin(p)),
-      spread: 0.22 * stretch,
-      squash: -0.16 * stretch,
-      wobble: 0.018 * (0.4 + 0.6 * lunge),
+      rock: rockSign * (0.24 * lunge + 0.10 * Math.sin(p)),
+      spread: 0.16 * stretch,
+      squash: -0.14 * stretch,
+      wobble: 0.015 * (0.4 + 0.6 * lunge),
       lookX: isHorizEdge ? crawlState.dir : 0,
       lookY: isHorizEdge ? 0 : crawlState.dir
     }
