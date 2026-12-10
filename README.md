@@ -38,7 +38,7 @@ jellypet/
 │   ├── widget-shim.js       注入宠物页：DaimonWidget 仿真 + 拖动 + 贴边形变
 │   ├── settings.html/js     管理面板（外观 / 交互 / 状态测试 / 窗口）
 │   └── settings-preload.js  管理面板 bridge
-├── assets/tray.png          菜单栏图标
+├── assets/trayTemplate*.png 菜单栏果冻图标（单色模板图，18px + @2x）
 ├── hooks/agent-state.sh     状态钩子（Claude / Codex JSON 或裸参）
 ├── pet/                     Kimi 原始素材（本地放，不入库，见 pet/README.md）
 └── package.json

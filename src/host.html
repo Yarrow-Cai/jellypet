@@ -79,13 +79,22 @@
     });
 
     // 全局光标 → 换算成宠物页坐标，再交给 setCursor（眼睛全程跟手）
+    // 但在 iframe 内部已有高频 DOM mousemove 时暂停用低频轮询覆写，避免 inside 状态闪烁打断搓揉/转圈手势
+    let domPointerAt = 0;
+    let lastHoverSent = null;
     window.jp.onCursor(async (pt) => {
       const { bounds } = await window.jp.getBounds();
       const cx = pt.x - bounds.x - offset.x;
       const cy = pt.y - bounds.y - offset.y;
       const inside = !!(bodyRect && cx >= bodyRect.x - 6 && cy >= bodyRect.y - 6 &&
         cx <= bodyRect.x + bodyRect.width + 6 && cy <= bodyRect.y + bodyRect.height + 6);
-      post({ type: 'jellypet:cursor', clientX: cx, clientY: cy, screenX: pt.x, screenY: pt.y, inside });
+      const hoveringAny = inside || regions.some((r) => inRect({ x: cx, y: cy }, r, 6));
+      if (hoveringAny !== lastHoverSent) {
+        lastHoverSent = hoveringAny;
+        window.jp.setHover(hoveringAny);
+      }
+      const skipSetCursor = inside && (Date.now() - domPointerAt < 180);
+      post({ type: 'jellypet:cursor', clientX: cx, clientY: cy, screenX: pt.x, screenY: pt.y, inside, skipSetCursor });
     });
 
     // 右键菜单改大小 → 通知宠物按比例缩放
@@ -95,11 +104,22 @@
     window.jp.onOffset((off) => {
       offset = off || { x: 0, y: 0 };
       frame.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
+      post({ type: 'jellypet:offset', offset });
+    });
+
+    // 窗口相对屏幕的安全可视区 → 通知宠物页把气泡夹在屏幕可见范围内
+    window.jp.onSafeArea((area) => {
+      post({ type: 'jellypet:safe-area', area });
     });
 
     // 主进程状态 → 宠物页
     window.jp.onStatus((status) => {
       try { frame.contentWindow.postMessage({ type: 'jellypet:status', status }, '*'); } catch {}
+    });
+
+    // 主进程特效/配色/音效控制 → 宠物页
+    window.jp.onFx((fx) => {
+      try { frame.contentWindow.postMessage({ type: 'jellypet:fx', ...fx }, '*'); } catch {}
     });
 
     function post(msg) {
@@ -161,6 +181,10 @@
         post(d);
         return;
       }
+      if (d.type === 'jellypet:test-dizzy' || d.type === 'jellypet:test-expr') {
+        post(d);
+        return;
+      }
 
       if (d.type === 'jellypet:drag-start') {
         window.jp.dragStart();
@@ -208,7 +232,21 @@
         return;
       }
 
+      if (d.type === 'jellypet:conv-dismiss') {
+        if (typeof d.id === 'string') window.jp.dismissConversation(d.id);
+        return;
+      }
+      if (d.type === 'jellypet:conv-dismiss-all') {
+        window.jp.dismissAllConversations();
+        return;
+      }
+      if (d.type === 'jellypet:conv-open') {
+        if (typeof d.id === 'string') window.jp.openConversation(d.id);
+        return;
+      }
+
       if (d.type === 'jellypet:pointer' || d.type === 'jellypet:hover') {
+        domPointerAt = Date.now();
         lastPointer = { x: d.clientX, y: d.clientY };
         updateHitTest(lastPointer);
         return;

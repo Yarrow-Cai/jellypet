@@ -7,10 +7,19 @@ contextBridge.exposeInMainWorld('jp', {
   setIgnoreMouse: (ignore) => ipcRenderer.send('jp:set-ignore', ignore),
   snap: () => ipcRenderer.invoke('jp:snap'),
   dragStart: () => ipcRenderer.send('jp:drag-start'),
+  setHover: (hovering) => ipcRenderer.send('jp:hover', Boolean(hovering)),
+  dismissConversation: (id) => ipcRenderer.send('jp:dismiss-conv', id),
+  dismissAllConversations: () => ipcRenderer.send('jp:dismiss-all-conv'),
+  openConversation: (id) => ipcRenderer.send('jp:open-conv', id),
   onOffset: (cb) => {
     const handler = (_e, off) => cb(off);
     ipcRenderer.on('jp:offset', handler);
     return () => ipcRenderer.removeListener('jp:offset', handler);
+  },
+  onSafeArea: (cb) => {
+    const handler = (_e, area) => cb(area);
+    ipcRenderer.on('jp:safe-area', handler);
+    return () => ipcRenderer.removeListener('jp:safe-area', handler);
   },
   bodyRect: (rect) => ipcRenderer.send('jp:body-rect', rect),
   canvasRect: (rect) => ipcRenderer.send('jp:canvas-rect', rect),
@@ -33,5 +42,10 @@ contextBridge.exposeInMainWorld('jp', {
     const handler = (_e, status) => cb(status);
     ipcRenderer.on('jp:status', handler);
     return () => ipcRenderer.removeListener('jp:status', handler);
+  },
+  onFx: (cb) => {
+    const handler = (_e, fx) => cb(fx);
+    ipcRenderer.on('jp:fx', handler);
+    return () => ipcRenderer.removeListener('jp:fx', handler);
   }
 });

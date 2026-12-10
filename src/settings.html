@@ -7,16 +7,29 @@
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body {
-    margin: 0; padding: 22px 22px 28px;
+    margin: 0; padding: 20px 20px 28px;
     font: 13px/1.5 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
     background: #16171b; color: #e9eaf0;
     -webkit-user-select: none; user-select: none;
   }
+  .top { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }
   h1 { font-size: 15px; margin: 0 0 2px; letter-spacing: .02em; }
-  .sub { color: #7d808c; font-size: 11px; margin-bottom: 18px; }
+  .sub { color: #7d808c; font-size: 11px; }
+  .tabs {
+    display: flex; gap: 6px; margin-bottom: 14px;
+    background: #1e2026; border: 1px solid #2b2e36; border-radius: 9px; padding: 4px;
+  }
+  .tabs button {
+    flex: 1; background: transparent; color: #9ea2b0; border: 0; border-radius: 6px;
+    padding: 6px 10px; font-size: 12px; font-weight: 500; cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .tabs button.on { background: #3a5cff; color: #fff; }
+  .tab-panel { display: none; }
+  .tab-panel.on { display: block; }
   .card { background: #1e2026; border: 1px solid #2b2e36; border-radius: 10px; padding: 14px 14px 6px; margin-bottom: 12px; }
   .card h2 { font-size: 11px; font-weight: 600; color: #8a8e9b; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 10px; }
-  .row { display: flex; align-items: center; justify-content: space-between; padding: 7px 0; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; }
   .row + .row { border-top: 1px solid #24262d; }
   .label { color: #d3d5dd; }
   .hint { color: #6f7381; font-size: 11px; margin-top: 2px; }
@@ -30,7 +43,15 @@
     padding: 5px 10px; font-size: 12px; cursor: pointer;
   }
   .seg button.on { background: #3a5cff; border-color: #3a5cff; color: #fff; }
-  .switch { position: relative; width: 40px; height: 23px; }
+  .skins { display: flex; gap: 6px; flex-wrap: wrap; }
+  .skin-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: #262932; color: #c8cbd6; border: 1px solid #343845; border-radius: 8px;
+    padding: 5px 9px; font-size: 11px; cursor: pointer;
+  }
+  .skin-btn.on { border-color: #5b7bff; background: #2a3354; color: #fff; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .switch { position: relative; width: 40px; height: 23px; flex: 0 0 auto; }
   .switch input { opacity: 0; width: 0; height: 0; }
   .slider {
     position: absolute; inset: 0; background: #343845; border-radius: 999px;
@@ -50,81 +71,218 @@
   button.act:hover { background: #2e323d; }
   button.act.primary { background: #3a5cff; border-color: #3a5cff; color: #fff; }
   button.act.danger { color: #ff8a8a; border-color: #4a2f33; }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #8a8e9b; }
-  .foot { color: #5b5f6b; font-size: 11px; text-align: center; margin-top: 14px; }
+  button.act.sm { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #8a8e9b;
+    word-break: break-all; -webkit-user-select: text; user-select: text;
+  }
+  .badge {
+    display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600;
+    margin-left: 6px; vertical-align: middle;
+  }
+  .badge.ok { background: rgba(52, 199, 89, .16); color: #5ce07f; }
+  .badge.warn { background: rgba(255, 179, 64, .16); color: #ffbe5c; }
+  .badge.off { background: rgba(138, 142, 155, .16); color: #8a8e9b; }
+  .hook-item { padding: 9px 0; }
+  .hook-item + .hook-item { border-top: 1px solid #24262d; }
+  .hook-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .hook-meta { margin-top: 4px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .hook-path { color: #6f7381; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cmd-box {
+    background: #14161a; border: 1px solid #282b33; border-radius: 8px;
+    padding: 8px 10px; margin: 6px 0 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; color: #b7bac6; word-break: break-all; -webkit-user-select: text; user-select: text;
+  }
+  .pomo-clock {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 24px; font-weight: 700; letter-spacing: .04em; color: #eef1ff;
+    padding: 4px 0 8px;
+  }
+  .toast {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    background: #2b3040; color: #eef0f6; border: 1px solid #3c4358; border-radius: 8px;
+    padding: 6px 12px; font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .18s;
+  }
+  .toast.show { opacity: 1; }
+  .foot { color: #5b5f6b; font-size: 11px; text-align: center; margin-top: 12px; }
 </style>
 </head>
 <body>
-  <h1>JellyPet 管理</h1>
-  <div class="sub">果冻桌宠 · 本地宿主</div>
+  <div class="top">
+    <div>
+      <h1>JellyPet 管理</h1>
+      <div class="sub">果冻桌宠 · 本地宿主</div>
+    </div>
+  </div>
 
-  <div class="card">
-    <h2>外观</h2>
-    <div class="row">
-      <div>
-        <div class="label">大小</div>
-        <div class="hint">窗口与宠物同步缩放</div>
+  <div class="tabs">
+    <button class="on" data-tab="general">外观与交互</button>
+    <button data-tab="focus">番茄与测试</button>
+    <button data-tab="hooks">Agent Hooks</button>
+  </div>
+
+  <!-- 外观与交互 -->
+  <div class="tab-panel on" id="tab-general">
+    <div class="card">
+      <h2>外观与皮肤</h2>
+      <div class="row">
+        <div>
+          <div class="label">大小</div>
+          <div class="hint">窗口与宠物同步缩放</div>
+        </div>
+        <div class="seg" id="sizeSeg">
+          <button data-scale="0.75">75%</button>
+          <button data-scale="1">100%</button>
+          <button data-scale="1.25">125%</button>
+          <button data-scale="1.5">150%</button>
+        </div>
       </div>
-      <div class="seg" id="sizeSeg">
-        <button data-scale="0.75">75%</button>
-        <button data-scale="1">100%</button>
-        <button data-scale="1.25">125%</button>
-        <button data-scale="1.5">150%</button>
+      <div class="row" style="flex-direction:column;align-items:stretch;gap:8px">
+        <div>
+          <div class="label">待机皮肤</div>
+          <div class="hint">空闲时的果冻主色调</div>
+        </div>
+        <div class="skins" id="skinSeg">
+          <button class="skin-btn" data-skin="classic"><span class="dot" style="background:#3a9cff"></span>经典蓝</button>
+          <button class="skin-btn" data-skin="mint"><span class="dot" style="background:#26d09c"></span>薄荷绿</button>
+          <button class="skin-btn" data-skin="sakura"><span class="dot" style="background:#ff7eb3"></span>樱花粉</button>
+          <button class="skin-btn" data-skin="sunset"><span class="dot" style="background:#ff8e47"></span>落日橙</button>
+          <button class="skin-btn" data-skin="cyber"><span class="dot" style="background:#906bff"></span>流光紫</button>
+        </div>
+      </div>
+      <div class="row">
+        <div><div class="label">Agent 专属配色</div><div class="hint">不同 Agent 运行时自动变色（Claude 橙 / PI 青 / MiniMax 粉…）</div></div>
+        <label class="switch"><input type="checkbox" id="agentColors" /><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">窗口置顶</div><div class="hint">始终浮在其他窗口之上</div></div>
+        <label class="switch"><input type="checkbox" id="alwaysOnTop" /><span class="slider"></span></label>
       </div>
     </div>
-    <div class="row">
-      <div><div class="label">窗口置顶</div><div class="hint">始终浮在其他窗口之上</div></div>
-      <label class="switch"><input type="checkbox" id="alwaysOnTop" /><span class="slider"></span></label>
+
+    <div class="card">
+      <h2>交互与动画</h2>
+      <div class="row">
+        <div><div class="label">贴边吸附</div><div class="hint">松手时自动贴到最近的屏幕边</div></div>
+        <label class="switch"><input type="checkbox" id="snap" /><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">沿边自动爬行</div><div class="hint">贴边停稳后隔几秒沿屏幕边缘慢爬（悬停自动暂停）</div></div>
+        <label class="switch"><input type="checkbox" id="edgeCrawl" /><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Q 弹音效与提醒音</div><div class="hint">点击、双击星星眼、头晕、任务完成/等待时播放轻音效</div></div>
+        <label class="switch"><input type="checkbox" id="sound" /><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">点击穿透</div><div class="hint">透明区域不挡桌面；关掉后整窗可点</div></div>
+        <label class="switch"><input type="checkbox" id="passthrough" /><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">贴边留白</div><div class="hint">越大越不裁动画，球离屏幕边越远</div></div>
+        <select id="edgeClip">
+          <option value="0">0px（不裁动画）</option>
+          <option value="45">45px（折中）</option>
+          <option value="90">90px（球贴死边）</option>
+        </select>
+      </div>
+      <div class="row">
+        <div><div class="label">开机自启</div><div class="hint">登录后自动运行</div></div>
+        <label class="switch"><input type="checkbox" id="autoLaunch" /><span class="slider"></span></label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>窗口</h2>
+      <div class="btns">
+        <button class="act primary" id="reset">重置位置</button>
+        <button class="act" id="hide">隐藏 / 显示</button>
+        <button class="act danger" id="quit">退出 JellyPet</button>
+      </div>
+      <div class="row" style="border:0">
+        <div class="mono" id="info">读取中…</div>
+      </div>
     </div>
   </div>
 
-  <div class="card">
-    <h2>交互</h2>
-    <div class="row">
-      <div><div class="label">贴边吸附</div><div class="hint">松手时自动贴到最近的屏幕边</div></div>
-      <label class="switch"><input type="checkbox" id="snap" /><span class="slider"></span></label>
+  <!-- 番茄钟与测试 -->
+  <div class="tab-panel" id="tab-focus">
+    <div class="card">
+      <h2>🍅 番茄钟与久坐提醒</h2>
+      <div class="pomo-clock" id="pomoClock">未开启</div>
+      <div class="btns">
+        <button class="act primary sm" data-pomo="25" data-mode="focus">专注 25 分钟</button>
+        <button class="act sm" data-pomo="45" data-mode="focus">专注 45 分钟</button>
+        <button class="act sm" data-pomo="5" data-mode="break">休息 5 分钟</button>
+        <button class="act sm danger" id="pomoStop">停止</button>
+      </div>
+      <div class="row">
+        <div>
+          <div class="label">久坐喝水提醒</div>
+          <div class="hint">定时让果冻跳起来提醒你起身活动</div>
+        </div>
+        <select id="remindMinutes">
+          <option value="0">关闭</option>
+          <option value="30">每 30 分钟</option>
+          <option value="45">每 45 分钟</option>
+          <option value="60">每 60 分钟</option>
+        </select>
+      </div>
+      <div class="btns" style="padding-top:6px">
+        <button class="act sm" id="testRemind">立即试听提醒效果</button>
+      </div>
     </div>
-    <div class="row">
-      <div><div class="label">点击穿透</div><div class="hint">透明区域不挡桌面；关掉后整窗可点</div></div>
-      <label class="switch"><input type="checkbox" id="passthrough" /><span class="slider"></span></label>
+
+    <div class="card">
+      <h2>状态测试</h2>
+      <div class="btns" style="padding-top:4px">
+        <button class="act sm" data-state="idle">idle（清空）</button>
+        <button class="act sm" data-state="working">working</button>
+        <button class="act sm" data-state="waiting">waiting</button>
+        <button class="act sm" data-state="failed">failed</button>
+        <button class="act sm" id="testMulti">模拟 3 个并发会话</button>
+      </div>
     </div>
-    <div class="row">
-      <div><div class="label">贴边留白</div><div class="hint">越大越不裁动画，球离屏幕边越远</div></div>
-      <select id="edgeClip">
-        <option value="0">0px（不裁动画）</option>
-        <option value="45">45px（折中）</option>
-        <option value="90">90px（球贴死边）</option>
-      </select>
-    </div>
-    <div class="row">
-      <div><div class="label">开机自启</div><div class="hint">登录后自动运行</div></div>
-      <label class="switch"><input type="checkbox" id="autoLaunch" /><span class="slider"></span></label>
+
+    <div class="card">
+      <h2>表情测试（10 种全览）</h2>
+      <div class="hint" style="margin-bottom:8px">手势：连点 5 次生气 · 摸头 1.2 秒害羞 · 进出搓 5 次星星眼 · 绕球转圈蚊香头晕 · 拖拽摇晃掉泪</div>
+      <div class="btns" style="padding-top:4px">
+        <button class="act sm" data-expr="starry">星星眼</button>
+        <button class="act sm" data-expr="shy">害羞脸红</button>
+        <button class="act sm" data-expr="happy">弯月眯眼</button>
+        <button class="act sm" data-expr="dizzy">蚊香头晕</button>
+        <button class="act sm" data-expr="pleading">委屈掉泪</button>
+        <button class="act sm" data-expr="angry">生气变红</button>
+        <button class="act sm" data-expr="sleepy">困倦半眯</button>
+        <button class="act sm" data-expr="cute">开心三角眼</button>
+        <button class="act sm" data-expr="wink">眨眼</button>
+        <button class="act sm" data-expr="normal">还原</button>
+      </div>
     </div>
   </div>
 
-  <div class="card">
-    <h2>状态测试</h2>
-    <div class="btns" style="padding-top:4px">
-      <button class="act" data-state="idle">idle</button>
-      <button class="act" data-state="working">working</button>
-      <button class="act" data-state="waiting">waiting</button>
-      <button class="act" data-state="failed">failed</button>
+  <!-- Agent Hooks 管理 -->
+  <div class="tab-panel" id="tab-hooks">
+    <div class="card">
+      <h2>一键接入 Agent Hooks</h2>
+      <div id="hooksList"><div class="hint" style="padding-bottom:8px">检测本机 Agent 中…</div></div>
     </div>
-  </div>
 
-  <div class="card">
-    <h2>窗口</h2>
-    <div class="btns">
-      <button class="act primary" id="reset">重置位置</button>
-      <button class="act" id="hide">隐藏 / 显示</button>
-      <button class="act danger" id="quit">退出 JellyPet</button>
-    </div>
-    <div class="row" style="border:0">
-      <div class="mono" id="info">读取中…</div>
+    <div class="card">
+      <h2>手动接入 / 自定义脚本</h2>
+      <div class="hint">任何 Agent 都可通过脚本或 HTTP 接口同步宠物状态（working / waiting / failed / idle）：</div>
+      <div class="cmd-box" id="hookScriptBox">读取中…</div>
+      <div class="btns">
+        <button class="act sm" id="copyScript">复制脚本路径</button>
+        <button class="act sm" id="copyCurl">复制 curl 示例</button>
+        <button class="act sm" id="refreshHooks">重新检测</button>
+      </div>
     </div>
   </div>
 
   <div class="foot">状态接口 POST http://127.0.0.1:19527/state</div>
+  <div class="toast" id="toast"></div>
 
 <script src="settings.js"></script>
 </body>
