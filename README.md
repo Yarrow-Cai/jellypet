@@ -5,6 +5,21 @@
 > 宠物素材来自 Kimi Work 内置宠物（`pet.json` → `renderer: "three"`，场景 `kimi-jelly`），
 > 版权归 Kimi / 月之暗面所有，仅本地使用，**不随仓库分发**（见 `.gitignore`）。
 
+## 原始素材获取（必读）
+
+本项目仅包含独立桌面宿主壳、Agent Hooks 管理与交互增强代码，**不包含** Kimi 原始宠物素材。首次运行前请按以下 3 步从本机已安装的 Kimi Work 客户端提取素材（完整说明见 [`pet/README.md`](pet/README.md)）：
+
+1. 安装并打开 **Kimi Work** 桌面客户端，启用一次内置桌宠，让客户端将素材释放到本地。
+2. 在本机查找已释放的 `workspace/` 目录（通常位于 `daimon-share/daimon/agents/main/blueprint/widgets/<widget-id>/workspace/`）：
+   ```bash
+   find ~ -maxdepth 8 -name "pet.json" -path "*widgets*" 2>/dev/null
+   ```
+3. 将其中的 `pet.js`、`pet.json`、`index.html` 复制到本项目的 `pet/` 目录，并在 `pet/index.html` 中完成两处接入：
+   - 在 `</head>` 前加入 `<script src="../src/widget-shim.js"></script>`
+   - 在挂载 `threePetHandle` 处暴露 `window.__jpHandle = threePetHandle;`
+
+> `pet.js` 文件本身无需手动修改，旋转蚊香头晕、弯月眯眯眼、动态换肤与史莱姆爬行形变均由主进程在提供静态服务时做运行时轻补丁。
+
 ## 为什么不用现成宿主
 
 | 宿主 | 能不能装下这只宠物 |
@@ -97,10 +112,10 @@ curl -X POST http://127.0.0.1:19527/state -d '{"state":"idle"}'
 ## 里程碑
 
 - [x] 宿主骨架：窗口、iframe、window-op 应答、状态口、⌥ 拖动
-- [x] 实机跑通 3D 渲染 + 四种状态切换（截图已验证）
+- [x] 实机跑通 3D 渲染 + 四种状态切换 + 多会话并发气泡与完成耗时停留
 - [x] 透明区点击穿透 + 指针事件回灌（`daimon-pet:pointer`）
-- [x] 贴边吸附：按球体位置吸附（允许窗口探出屏幕）、缓动滑行、圆→梯形形变、落定弹跳
-- [ ] 沿边爬行（`edge-crawl` 已开，宠物自己的爬边循环还没喂通）
-- [ ] 托盘菜单 / 开机自启开关
-- [ ] 接 Hermes / Claude / Codex hooks
+- [x] 贴边吸附 + 史莱姆蠕动爬行（含眼睛跟随与气泡安全区防裁切）
+- [x] 托盘菜单 / 开机自启 / 5 套待机皮肤 / Agent 专属配色 / Q 弹音效 / 番茄钟与久坐提醒
+- [x] 10 种表情完整支持（含旋转蚊香眼头晕、弯月眯眯眼等）
+- [x] 一键 Agent Hooks 管理面板（Claude Code / Hermes / Kimi Code / PI / Antigravity / MiniMax Code / Codex）
 - [ ] 打包（签名 + 公证）
