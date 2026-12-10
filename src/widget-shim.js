@@ -272,14 +272,16 @@
       bubble.style.bottom = Math.round(window.innerHeight - bottomAnchor) + 'px';
     }
 
-    // 同步堆叠背景层（#conversation-stack-layers）的纵向位置，避免与主气泡上下脱节
+    // 同步堆叠背景层（#conversation-stack-layers）的纵向位置，与原生 syncStackLayers() 布局链一致，避免上下脱节
     if (stack) {
-      const bubbleRect = bubble.getBoundingClientRect();
-      if (bubbleRect.width > 0 && bubbleRect.height > 0) {
-        stack.style.top = Math.round(bubbleRect.top + 5) + 'px';
+      const list = bubble.querySelector('#conversation-list') || bubble.querySelector('.conversation-list');
+      const card = bubble.querySelector('.conversation-card:not([hidden])');
+      if (card && card.offsetWidth > 0 && card.offsetHeight > 0) {
+        const listTop = list ? list.offsetTop : 0;
+        stack.style.top = Math.round(bubble.offsetTop + listTop + card.offsetTop + 5) + 'px';
         stack.style.bottom = 'auto';
-        stack.style.width = Math.round(bubbleRect.width) + 'px';
-        stack.style.height = Math.round(bubbleRect.height) + 'px';
+        stack.style.height = Math.round(card.offsetHeight) + 'px';
+        stack.style.width = '';
       }
     }
 
