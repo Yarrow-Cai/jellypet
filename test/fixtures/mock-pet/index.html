@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Mock Pet</title>
+</head>
+<body>
+  <canvas id="pet-three" width="243" height="243"></canvas>
+  <div id="conversation-bubble" hidden></div>
+  <script>
+    const threePet = document.getElementById('pet-three');
+    let threePetHandle = null;
+    fetch('/workspace/pet.json', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then(() => fetch('/workspace/pet.js', { cache: 'no-store' }))
+      .then((r) => r.text())
+      .then((code) => {
+        new Function(code)();
+        const threeApi = window.DaimonPetThree;
+        threePetHandle = threeApi.mount(threePet, { onBodyBoundsChange: () => {} });
+        if (window.DaimonWidget && window.DaimonWidget.conversations) {
+          window.DaimonWidget.conversations.onStatusChange((status) => {
+            const conv = status && status.conversations && status.conversations[0];
+            threePetHandle.setState(conv ? conv.runState : 'idle');
+          });
+        }
+      });
+  </script>
+</body>
+</html>

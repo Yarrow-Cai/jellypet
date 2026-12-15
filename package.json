@@ -1,14 +1,71 @@
 {
   "name": "jellypet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "JellyPet（果冻）—— 给 Kimi 的 Three.js 3D 桌宠套一个独立宿主壳",
+  "author": "JellyPet",
   "main": "src/main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "check": "node scripts/check-syntax.js",
+    "test": "node --test test/config.test.js test/geometry.test.js test/sessions.test.js test/pet-assets.test.js test/hooks-manager.test.js",
+    "test:smoke": "node --test test/smoke.test.js",
+    "pack:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --dir --arm64 --x64",
+    "dist:mac:unsigned": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg zip --arm64 --x64",
+    "dist:mac": "electron-builder --mac dmg zip --arm64 --x64"
   },
   "license": "UNLICENSED",
   "devDependencies": {
-    "electron": "^45.5.0"
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.jellypet.app",
+    "productName": "JellyPet",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "hooks/**/*",
+      "package.json",
+      "!pet/**",
+      "!test/**",
+      "!scripts/**",
+      "!dist/**",
+      "!**/*.map"
+    ],
+    "asarUnpack": [
+      "hooks/**/*",
+      "assets/**/*"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    }
   }
 }

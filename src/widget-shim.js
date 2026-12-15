@@ -74,6 +74,15 @@
         playTone(660, 880, 0.12, 'sine', 0.09, 0.18);
         playTone(880, 1046, 0.2, 'sine', 0.09, 0.36);
         break;
+      case 'pomo_start':
+        playTone(523, 659, 0.09, 'triangle', 0.08, 0);
+        playTone(659, 784, 0.12, 'triangle', 0.08, 0.09);
+        playTone(784, 1046, 0.16, 'triangle', 0.07, 0.18);
+        break;
+      case 'pomo_break':
+        playTone(659, 523, 0.12, 'sine', 0.07, 0);
+        playTone(523, 659, 0.16, 'sine', 0.07, 0.14);
+        break;
     }
   }
 
@@ -200,6 +209,22 @@
   let safeArea = null; // { left, right, top, bottom, dockSide } in iframe coords
   let crawlLook = null; // { x, y } 爬行时的前进视线方向
   let crawlLookUntil = 0;
+  const cardBodyOverrides = new Map(); // convId -> custom body text (e.g. Pomodoro countdown / reminder)
+
+  function applyCardBodyOverrides() {
+    if (!cardBodyOverrides.size) return;
+    const list = document.getElementById('conversation-list');
+    if (!list) return;
+    for (const card of list.querySelectorAll('.conversation-card')) {
+      const id = card.dataset.conversationId;
+      if (!id || !cardBodyOverrides.has(id)) continue;
+      const custom = cardBodyOverrides.get(id);
+      const bodyEl = card.querySelector('.conversation-card-body');
+      if (bodyEl && custom && bodyEl.textContent !== custom) {
+        bodyEl.textContent = custom;
+      }
+    }
+  }
 
   function getStaticPetAnchor() {
     // 使用静态的画布几何位置（#pet-three）而不是每帧呼吸/弹跳的 bodyRect，
@@ -307,9 +332,33 @@
     const d = ev.data;
     if (!d || typeof d.type !== 'string') return;
     if (d.type === 'jellypet:status' && statusCb) {
+      cardBodyOverrides.clear();
+      const convs = d.status && Array.isArray(d.status.conversations) ? d.status.conversations : [];
+      for (const conv of convs) {
+        const overrideText = (typeof conv.progressText === 'string' && conv.progressText.trim())
+          ? conv.progressText.trim()
+          : (typeof conv.text === 'string' && conv.text.trim() ? conv.text.trim() : '');
+        if (conv.id && overrideText) {
+          cardBodyOverrides.set(conv.id, overrideText);
+        }
+      }
       statusCb(d.status);
-      requestAnimationFrame(() => clampBubbleIntoSafeArea());
-      setTimeout(() => clampBubbleIntoSafeArea(), 60);
+      applyCardBodyOverrides();
+      requestAnimationFrame(() => {
+        applyCardBodyOverrides();
+        clampBubbleIntoSafeArea();
+      });
+      setTimeout(() => {
+        applyCardBodyOverrides();
+        clampBubbleIntoSafeArea();
+      }, 60);
+    }
+    if (d.type === 'jellypet:pomodoro-tick') {
+      if (typeof d.id === 'string' && typeof d.text === 'string') {
+        cardBodyOverrides.set(d.id, d.text);
+        applyCardBodyOverrides();
+      }
+      return;
     }
     if (d.type === 'jellypet:safe-area') {
       safeArea = d.area || null;

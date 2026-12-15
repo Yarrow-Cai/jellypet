@@ -15,13 +15,21 @@
   .top { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }
   h1 { font-size: 15px; margin: 0 0 2px; letter-spacing: .02em; }
   .sub { color: #7d808c; font-size: 11px; }
+  .banner {
+    display: none; background: rgba(255, 179, 64, .12); border: 1px solid rgba(255, 179, 64, .35);
+    color: #ffd085; border-radius: 9px; padding: 9px 12px; font-size: 12px; margin-bottom: 12px;
+  }
+  .banner.show { display: block; }
+  .banner.err {
+    background: rgba(255, 92, 92, .12); border-color: rgba(255, 92, 92, .35); color: #ffa6a6;
+  }
   .tabs {
     display: flex; gap: 6px; margin-bottom: 14px;
     background: #1e2026; border: 1px solid #2b2e36; border-radius: 9px; padding: 4px;
   }
   .tabs button {
     flex: 1; background: transparent; color: #9ea2b0; border: 0; border-radius: 6px;
-    padding: 6px 10px; font-size: 12px; font-weight: 500; cursor: pointer;
+    padding: 6px 8px; font-size: 12px; font-weight: 500; cursor: pointer;
     transition: background .15s, color .15s;
   }
   .tabs button.on { background: #3a5cff; color: #fff; }
@@ -71,6 +79,7 @@
   button.act:hover { background: #2e323d; }
   button.act.primary { background: #3a5cff; border-color: #3a5cff; color: #fff; }
   button.act.danger { color: #ff8a8a; border-color: #4a2f33; }
+  button.act.warn { color: #ffd085; border-color: #5a4424; }
   button.act.sm { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
   .mono {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #8a8e9b;
@@ -82,12 +91,15 @@
   }
   .badge.ok { background: rgba(52, 199, 89, .16); color: #5ce07f; }
   .badge.warn { background: rgba(255, 179, 64, .16); color: #ffbe5c; }
+  .badge.err { background: rgba(255, 92, 92, .16); color: #ff8a8a; }
   .badge.off { background: rgba(138, 142, 155, .16); color: #8a8e9b; }
-  .hook-item { padding: 9px 0; }
-  .hook-item + .hook-item { border-top: 1px solid #24262d; }
+  .hook-item, .cand-item { padding: 9px 0; }
+  .hook-item + .hook-item, .cand-item + .cand-item { border-top: 1px solid #24262d; }
   .hook-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .hook-meta { margin-top: 4px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .hook-path { color: #6f7381; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .issue-list { margin: 6px 0 8px; padding-left: 16px; color: #ffbe5c; font-size: 11px; }
+  .issue-list li { margin: 2px 0; }
   .cmd-box {
     background: #14161a; border: 1px solid #282b33; border-radius: 8px;
     padding: 8px 10px; margin: 6px 0 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -102,6 +114,7 @@
     position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
     background: #2b3040; color: #eef0f6; border: 1px solid #3c4358; border-radius: 8px;
     padding: 6px 12px; font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .18s;
+    max-width: 90%; text-align: center;
   }
   .toast.show { opacity: 1; }
   .foot { color: #5b5f6b; font-size: 11px; text-align: center; margin-top: 12px; }
@@ -115,10 +128,13 @@
     </div>
   </div>
 
+  <div class="banner" id="globalBanner"></div>
+
   <div class="tabs">
     <button class="on" data-tab="general">外观与交互</button>
     <button data-tab="focus">番茄与测试</button>
     <button data-tab="hooks">Agent Hooks</button>
+    <button data-tab="assets">素材与诊断</button>
   </div>
 
   <!-- 外观与交互 -->
@@ -210,6 +226,7 @@
     <div class="card">
       <h2>🍅 番茄钟与久坐提醒</h2>
       <div class="pomo-clock" id="pomoClock">未开启</div>
+      <div class="hint" style="margin-bottom:8px">开启后果冻会跳起并切换番茄配色，气泡实时显示倒计时，专注期间每 45 秒轻晃陪伴。</div>
       <div class="btns">
         <button class="act primary sm" data-pomo="25" data-mode="focus">专注 25 分钟</button>
         <button class="act sm" data-pomo="45" data-mode="focus">专注 45 分钟</button>
@@ -266,6 +283,7 @@
   <div class="tab-panel" id="tab-hooks">
     <div class="card">
       <h2>一键接入 Agent Hooks</h2>
+      <div class="hint" style="margin-bottom:6px">每次修改前都会自动在独立备份目录保留快照，配置文件损坏时拒绝覆写并支持一键回滚。</div>
       <div id="hooksList"><div class="hint" style="padding-bottom:8px">检测本机 Agent 中…</div></div>
     </div>
 
@@ -281,7 +299,27 @@
     </div>
   </div>
 
-  <div class="foot">状态接口 POST http://127.0.0.1:19527/state</div>
+  <!-- 素材导入与诊断 -->
+  <div class="tab-panel" id="tab-assets">
+    <div class="card">
+      <h2>素材状态诊断 (Doctor)</h2>
+      <div id="assetsDoctorBox"><div class="hint" style="padding-bottom:8px">检测宠物素材中…</div></div>
+      <div class="btns">
+        <button class="act sm primary" id="discoverAssets">自动搜索 Kimi Work 素材</button>
+        <button class="act sm" id="pickAssetsDir">手动选择目录导入…</button>
+        <button class="act sm" id="repairHtmlBtn" style="display:none">修复 index.html 垫片</button>
+        <button class="act sm" id="refreshAssets">重新体检</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>发现的本机素材源</h2>
+      <div class="hint" style="margin-bottom:6px">因版权限制，JellyPet 安装包不随附 Kimi 原始 3D 桌宠素材。点击下方“导入”将把素材复制到本机应用数据目录并自动接入。</div>
+      <div id="assetsDiscoveryList"><div class="hint" style="padding-bottom:8px">点击“自动搜索 Kimi Work 素材”以扫描本机目录。</div></div>
+    </div>
+  </div>
+
+  <div class="foot" id="footEndpoint">状态接口 POST http://127.0.0.1:19527/state</div>
   <div class="toast" id="toast"></div>
 
 <script src="settings.js"></script>

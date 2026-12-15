@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-pack-mac:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check
+        run: npm run check
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Electron smoke test
+        run: npm run test:smoke
+
+      - name: Verify unsigned macOS package (arm64 + x64 dir)
+        run: npm run pack:mac
+
+      - name: Verify proprietary pet assets are excluded from package
+        run: |
+          test ! -f "dist/mac-arm64/JellyPet.app/Contents/Resources/app.asar.unpacked/pet/pet.js"
+          test -x "dist/mac-arm64/JellyPet.app/Contents/Resources/app.asar.unpacked/hooks/agent-state.sh"

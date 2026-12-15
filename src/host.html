@@ -122,12 +122,19 @@
       try { frame.contentWindow.postMessage({ type: 'jellypet:fx', ...fx }, '*'); } catch {}
     });
 
+    // 番茄钟实时倒计时局部刷新（避免每秒重建卡片 DOM）
+    window.jp.onPomodoroTick((tick) => {
+      try { frame.contentWindow.postMessage({ type: 'jellypet:pomodoro-tick', ...tick }, '*'); } catch {}
+    });
+
     function post(msg) {
       try { frame.contentWindow.postMessage(msg, '*'); } catch {}
     }
 
-    // 宠物页 → 宿主
+    // 宠物页 → 宿主（校验同源与消息来源窗口，拒绝外部注入）
     window.addEventListener('message', async (ev) => {
+      if (ev.origin && ev.origin !== 'null' && ev.origin !== window.location.origin) return;
+      if (ev.source !== frame.contentWindow && ev.source !== window) return;
       const d = ev.data;
       if (!d || typeof d.type !== 'string') return;
 

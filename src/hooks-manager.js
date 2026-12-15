@@ -1,321 +1,620 @@
 // Agent Hooks 管理模块：支持 Claude Code / Hermes / Kimi Code / PI / Antigravity / MiniMax Code / Codex
+// 提供严格配置解析、修改前独立备份、操作摘要与一键回滚/修复。
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const ROOT = path.join(__dirname, '..');
-const HOOK_SCRIPT = path.join(ROOT, 'hooks', 'agent-state.sh');
-const HOME = os.homedir();
 const MARKER = 'hooks/agent-state.sh';
 
-// ---------- 路径常量 ----------
-const CLAUDE_SETTINGS = path.join(HOME, '.claude', 'settings.json');
-const CLAUDE_EVENTS = [
-  'UserPromptSubmit',
-  'PreToolUse',
-  'PermissionRequest',
-  'Notification',
-  'PostToolUseFailure',
-  'StopFailure',
-  'Stop',
-  'SessionEnd'
-];
-const CLAUDE_MATCHER_EVENTS = new Set(['PreToolUse', 'PermissionRequest', 'PostToolUseFailure']);
-
-const HERMES_DIR = path.join(HOME, '.hermes');
-const HERMES_HOOK_DIR = path.join(HERMES_DIR, 'hooks', 'jellypet');
-const HERMES_YAML = path.join(HERMES_HOOK_DIR, 'HOOK.yaml');
-const HERMES_HANDLER = path.join(HERMES_HOOK_DIR, 'handler.py');
-
-const KIMI_DIR = path.join(HOME, '.kimi-code');
-const KIMI_CONFIG = path.join(KIMI_DIR, 'config.toml');
-const KIMI_START = '# JELLYPET_HOOKS_START';
-const KIMI_END = '# JELLYPET_HOOKS_END';
-const KIMI_EVENTS = [
-  { event: 'UserPromptSubmit', state: 'working' },
-  { event: 'PreToolUse', state: 'working' },
-  { event: 'Stop', state: 'idle' },
-  { event: 'PostCompact', state: 'idle' }
-];
-
-const PI_DIR = path.join(HOME, '.pi', 'agent');
-const PI_EXT_FILE = path.join(PI_DIR, 'extensions', 'jellypet-status.ts');
-
-const ANTIGRAVITY_DIR = path.join(HOME, '.gemini', 'config');
-const ANTIGRAVITY_HOOKS = path.join(ANTIGRAVITY_DIR, 'hooks.json');
-const ANTIGRAVITY_GROUP = 'jellypet';
-
-const MINIMAX_DIR = path.join(HOME, '.minimax');
-const MINIMAX_HOOKS = path.join(MINIMAX_DIR, 'hooks.json');
-const MINIMAX_EVENTS = [
-  { event: 'UserPromptSubmit', state: 'working', name: 'JellyPet working' },
-  { event: 'PreToolUse', state: 'working', name: 'JellyPet tool working' },
-  { event: 'PermissionRequest', state: 'waiting', name: 'JellyPet waiting' },
-  { event: 'SubagentStart', state: 'working', name: 'JellyPet subagent' },
-  { event: 'Stop', state: 'idle', name: 'JellyPet idle' },
-  { event: 'SessionEnd', state: 'idle', name: 'JellyPet session end' }
-];
-
-const CODEX_DIR = path.join(HOME, '.codex');
-const CODEX_HOOKS = path.join(CODEX_DIR, 'hooks.json');
-const CODEX_EVENTS = ['UserPromptSubmit', 'PreToolUse', 'Stop'];
-
-function isJellyPetCommand(cmd) {
-  return typeof cmd === 'string' && (cmd.includes(HOOK_SCRIPT) || cmd.includes(MARKER));
-}
-
-function readJsonSafe(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
+function resolveDefaultHookScriptPath() {
+  const raw = path.join(__dirname, '..', 'hooks', 'agent-state.sh');
+  const unpacked = raw.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+  if (unpacked !== raw && fs.existsSync(unpacked)) {
+    return unpacked;
   }
+  return raw;
 }
 
-function writeJsonAtomic(filePath, obj, mode) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = filePath + '.jellypet.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', 'utf8');
-  if (mode) {
-    try { fs.chmodSync(tmp, mode); } catch {}
+function createHooksManager(options = {}) {
+  const HOME = options.homeDir || os.homedir();
+  const HOOK_SCRIPT = options.hookScriptPath || resolveDefaultHookScriptPath();
+  const BACKUP_DIR = options.backupDir || path.join(HOME, '.jellypet', 'hooks-backups');
+
+  // ---------- 路径常量 ----------
+  const CLAUDE_SETTINGS = path.join(HOME, '.claude', 'settings.json');
+  const CLAUDE_EVENTS = [
+    'UserPromptSubmit',
+    'PreToolUse',
+    'PermissionRequest',
+    'Notification',
+    'PostToolUseFailure',
+    'StopFailure',
+    'Stop',
+    'SessionEnd'
+  ];
+  const CLAUDE_MATCHER_EVENTS = new Set(['PreToolUse', 'PermissionRequest', 'PostToolUseFailure']);
+
+  const HERMES_DIR = path.join(HOME, '.hermes');
+  const HERMES_HOOK_DIR = path.join(HERMES_DIR, 'hooks', 'jellypet');
+  const HERMES_YAML = path.join(HERMES_HOOK_DIR, 'HOOK.yaml');
+  const HERMES_HANDLER = path.join(HERMES_HOOK_DIR, 'handler.py');
+  const HERMES_EVENTS = ['agent:start', 'agent:step', 'agent:end', 'session:end'];
+
+  const KIMI_DIR = path.join(HOME, '.kimi-code');
+  const KIMI_CONFIG = path.join(KIMI_DIR, 'config.toml');
+  const KIMI_START = '# JELLYPET_HOOKS_START';
+  const KIMI_END = '# JELLYPET_HOOKS_END';
+  const KIMI_EVENTS = [
+    { event: 'UserPromptSubmit', state: 'working' },
+    { event: 'PreToolUse', state: 'working' },
+    { event: 'Stop', state: 'idle' },
+    { event: 'PostCompact', state: 'idle' }
+  ];
+
+  const PI_DIR = path.join(HOME, '.pi', 'agent');
+  const PI_EXT_FILE = path.join(PI_DIR, 'extensions', 'jellypet-status.ts');
+  const PI_EVENTS = ['agent_start', 'ui_prompt_start', 'agent_settled', 'agent_end', 'session_shutdown'];
+
+  const ANTIGRAVITY_DIR = path.join(HOME, '.gemini', 'config');
+  const ANTIGRAVITY_HOOKS = path.join(ANTIGRAVITY_DIR, 'hooks.json');
+  const ANTIGRAVITY_GROUP = 'jellypet';
+  const ANTIGRAVITY_EVENTS = ['PreInvocation', 'PostInvocation', 'Stop', 'PreToolUse'];
+
+  const MINIMAX_DIR = path.join(HOME, '.minimax');
+  const MINIMAX_HOOKS = path.join(MINIMAX_DIR, 'hooks.json');
+  const MINIMAX_EVENTS = [
+    { event: 'UserPromptSubmit', state: 'working', name: 'JellyPet working' },
+    { event: 'PreToolUse', state: 'working', name: 'JellyPet tool working' },
+    { event: 'PermissionRequest', state: 'waiting', name: 'JellyPet waiting' },
+    { event: 'SubagentStart', state: 'working', name: 'JellyPet subagent' },
+    { event: 'Stop', state: 'idle', name: 'JellyPet idle' },
+    { event: 'SessionEnd', state: 'idle', name: 'JellyPet session end' }
+  ];
+
+  const CODEX_DIR = path.join(HOME, '.codex');
+  const CODEX_HOOKS = path.join(CODEX_DIR, 'hooks.json');
+  const CODEX_EVENTS = ['UserPromptSubmit', 'PreToolUse', 'Stop'];
+
+  function isJellyPetCommand(cmd) {
+    return typeof cmd === 'string' && (cmd.includes(HOOK_SCRIPT) || cmd.includes(MARKER));
   }
-  fs.renameSync(tmp, filePath);
-}
 
-function writeTextAtomic(filePath, text) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = filePath + '.jellypet.tmp';
-  fs.writeFileSync(tmp, text, 'utf8');
-  fs.renameSync(tmp, filePath);
-}
-
-function ensureScriptExecutable() {
-  try { fs.chmodSync(HOOK_SCRIPT, 0o755); } catch {}
-}
-
-function stripJellyPetFromGroups(list) {
-  const cleaned = [];
-  for (const group of list) {
-    if (!Array.isArray(group?.hooks)) { cleaned.push(group); continue; }
-    const keep = group.hooks.filter((h) => !isJellyPetCommand(h?.command));
-    if (keep.length > 0) cleaned.push({ ...group, hooks: keep });
+  function isCurrentScriptCommand(cmd) {
+    return typeof cmd === 'string' && cmd.includes(HOOK_SCRIPT);
   }
-  return cleaned;
-}
 
-// ---------- 1. Claude Code ----------
-function getClaudeStatus() {
-  const dirExists = fs.existsSync(path.dirname(CLAUDE_SETTINGS));
-  const data = readJsonSafe(CLAUDE_SETTINGS);
-  const hooks = data && typeof data.hooks === 'object' ? data.hooks : {};
-  const installedEvents = [];
-  for (const ev of CLAUDE_EVENTS) {
-    const list = Array.isArray(hooks[ev]) ? hooks[ev] : [];
-    const hit = list.some((group) =>
-      Array.isArray(group?.hooks) && group.hooks.some((h) => isJellyPetCommand(h?.command))
-    );
-    if (hit) installedEvents.push(ev);
+  function readJsonStrict(filePath) {
+    if (!fs.existsSync(filePath)) {
+      return { exists: false, data: null, error: null };
+    }
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (!raw.trim()) {
+      return { exists: true, data: {}, error: null };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return {
+        exists: true,
+        data: null,
+        error: `${path.basename(filePath)} JSON 解析失败（${err.message}），已停止修改以保护原有配置`
+      };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        exists: true,
+        data: null,
+        error: `${path.basename(filePath)} 根节点不是 JSON 对象，已停止修改`
+      };
+    }
+    return { exists: true, data: parsed, error: null };
   }
-  return {
-    id: 'claude',
-    name: 'Claude Code',
-    detected: dirExists,
-    installed: installedEvents.length > 0,
-    partial: installedEvents.length > 0 && installedEvents.length < CLAUDE_EVENTS.length,
-    installedEvents,
-    totalEvents: CLAUDE_EVENTS.length,
-    configPath: CLAUDE_SETTINGS,
-    hint: '写入 ~/.claude/settings.json（保留原有 hooks）'
-  };
-}
 
-function installClaude() {
-  ensureScriptExecutable();
-  let data = readJsonSafe(CLAUDE_SETTINGS);
-  if (!data || typeof data !== 'object') data = {};
-  if (!data.hooks || typeof data.hooks !== 'object') data.hooks = {};
+  function writeJsonAtomic(filePath, obj, mode) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.jellypet.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', 'utf8');
+    if (mode) {
+      try { fs.chmodSync(tmp, mode); } catch {}
+    }
+    fs.renameSync(tmp, filePath);
+  }
 
-  const cmd = `"${HOOK_SCRIPT}" "" "Claude Code"`;
-  for (const ev of CLAUDE_EVENTS) {
-    const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : [];
-    const cleaned = stripJellyPetFromGroups(list);
-    cleaned.push({
-      ...(CLAUDE_MATCHER_EVENTS.has(ev) ? { matcher: '*' } : {}),
-      hooks: [{ type: 'command', command: cmd, timeout: 5 }]
+  function writeTextAtomic(filePath, text) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.jellypet.tmp`;
+    fs.writeFileSync(tmp, text, 'utf8');
+    fs.renameSync(tmp, filePath);
+  }
+
+  function ensureScriptExecutable() {
+    if (fs.existsSync(HOOK_SCRIPT)) {
+      try { fs.chmodSync(HOOK_SCRIPT, 0o755); } catch {}
+    }
+  }
+
+  function stripJellyPetFromGroups(list) {
+    const cleaned = [];
+    for (const group of list) {
+      if (!Array.isArray(group?.hooks)) { cleaned.push(group); continue; }
+      const keep = group.hooks.filter((h) => !isJellyPetCommand(h?.command));
+      if (keep.length > 0) cleaned.push({ ...group, hooks: keep });
+    }
+    return cleaned;
+  }
+
+  // ---------- 独立备份与回滚 ----------
+  let backupSeq = 0;
+  function agentBackupDir(agentId) {
+    return path.join(BACKUP_DIR, agentId);
+  }
+
+  function createBackup(agentId, filePaths, action) {
+    const dir = agentBackupDir(agentId);
+    fs.mkdirSync(dir, { recursive: true });
+    backupSeq += 1;
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    const seq = String(backupSeq).padStart(6, '0');
+    const id = `${ts}-${seq}`;
+    const snapshot = {
+      id,
+      agentId,
+      action,
+      createdAt: new Date().toISOString(),
+      files: filePaths.map((filePath) => {
+        if (!fs.existsSync(filePath)) {
+          return { path: filePath, existed: false, contentBase64: null, mode: null };
+        }
+        const stat = fs.statSync(filePath);
+        const buf = fs.readFileSync(filePath);
+        return {
+          path: filePath,
+          existed: true,
+          contentBase64: buf.toString('base64'),
+          mode: stat.mode & 0o777
+        };
+      })
+    };
+    const backupFile = path.join(dir, `${id}.json`);
+    writeJsonAtomic(backupFile, snapshot);
+
+    // 保留最近 20 份备份
+    try {
+      const files = fs.readdirSync(dir)
+        .filter((f) => f.endsWith('.json'))
+        .sort();
+      if (files.length > 20) {
+        for (const old of files.slice(0, files.length - 20)) {
+          fs.rmSync(path.join(dir, old), { force: true });
+        }
+      }
+    } catch {}
+
+    return backupFile;
+  }
+
+  function listBackups(agentId) {
+    const dir = agentBackupDir(agentId);
+    if (!fs.existsSync(dir)) return [];
+    const entries = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort().reverse();
+    const out = [];
+    for (const file of entries) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        out.push({
+          id: parsed.id || file.replace(/\.json$/, ''),
+          agentId: parsed.agentId || agentId,
+          action: parsed.action || 'unknown',
+          createdAt: parsed.createdAt || '',
+          backupPath: path.join(dir, file),
+          fileCount: Array.isArray(parsed.files) ? parsed.files.length : 0
+        });
+      } catch {}
+    }
+    return out;
+  }
+
+  function restoreSnapshotData(snapshot) {
+    for (const entry of snapshot.files || []) {
+      if (!entry.existed) {
+        try { fs.rmSync(entry.path, { force: true }); } catch {}
+      } else {
+        fs.mkdirSync(path.dirname(entry.path), { recursive: true });
+        const buf = Buffer.from(entry.contentBase64 || '', 'base64');
+        const tmp = `${entry.path}.jellypet.restore.tmp`;
+        fs.writeFileSync(tmp, buf);
+        if (typeof entry.mode === 'number') {
+          try { fs.chmodSync(tmp, entry.mode); } catch {}
+        }
+        fs.renameSync(tmp, entry.path);
+      }
+    }
+  }
+
+  function restoreFromBackupFile(backupFile) {
+    const snapshot = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
+    restoreSnapshotData(snapshot);
+    return snapshot;
+  }
+
+  function withBackupAndRollback(agentId, filePaths, action, fn) {
+    const backupPath = createBackup(agentId, filePaths, action);
+    try {
+      const result = fn();
+      return { result, backupPath };
+    } catch (err) {
+      try {
+        restoreFromBackupFile(backupPath);
+      } catch {}
+      throw err;
+    }
+  }
+
+  function getLatestBackupInfo(agentId) {
+    const list = listBackups(agentId);
+    return list.length > 0 ? list[0] : null;
+  }
+
+  // ---------- 1. Claude Code ----------
+  function getClaudeStatus() {
+    const dirExists = fs.existsSync(path.dirname(CLAUDE_SETTINGS));
+    const parsed = readJsonStrict(CLAUDE_SETTINGS);
+    const data = parsed.data;
+    const hooks = data && typeof data.hooks === 'object' ? data.hooks : {};
+    const installedEvents = [];
+    let stalePath = false;
+
+    for (const ev of CLAUDE_EVENTS) {
+      const list = Array.isArray(hooks[ev]) ? hooks[ev] : [];
+      for (const group of list) {
+        if (!Array.isArray(group?.hooks)) continue;
+        const matched = group.hooks.filter((h) => isJellyPetCommand(h?.command));
+        if (matched.length > 0) {
+          installedEvents.push(ev);
+          if (matched.some((h) => !isCurrentScriptCommand(h?.command))) stalePath = true;
+          break;
+        }
+      }
+    }
+    const installed = installedEvents.length > 0;
+    const partial = installed && installedEvents.length < CLAUDE_EVENTS.length;
+    const latestBackup = getLatestBackupInfo('claude');
+
+    return {
+      id: 'claude',
+      name: 'Claude Code',
+      detected: dirExists,
+      installed,
+      partial,
+      stalePath: installed && stalePath,
+      needsRepair: installed && (partial || stalePath),
+      configError: parsed.error,
+      installedEvents,
+      totalEvents: CLAUDE_EVENTS.length,
+      configPath: CLAUDE_SETTINGS,
+      latestBackup,
+      hint: '写入 ~/.claude/settings.json（保留原有 hooks）'
+    };
+  }
+
+  function installClaude() {
+    ensureScriptExecutable();
+    const parsed = readJsonStrict(CLAUDE_SETTINGS);
+    if (parsed.error) throw new Error(parsed.error);
+    const data = parsed.data ? structuredClone(parsed.data) : {};
+    if (!data.hooks || typeof data.hooks !== 'object' || Array.isArray(data.hooks)) {
+      if (data.hooks !== undefined) {
+        throw new Error('settings.json 中 hooks 字段不是对象，已中止修改');
+      }
+      data.hooks = {};
+    }
+
+    const beforeStatus = getClaudeStatus();
+    const cmd = `"${HOOK_SCRIPT}" "" "Claude Code"`;
+    for (const ev of CLAUDE_EVENTS) {
+      const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : [];
+      const cleaned = stripJellyPetFromGroups(list);
+      cleaned.push({
+        ...(CLAUDE_MATCHER_EVENTS.has(ev) ? { matcher: '*' } : {}),
+        hooks: [{ type: 'command', command: cmd, timeout: 5 }]
+      });
+      data.hooks[ev] = cleaned;
+    }
+
+    const { backupPath } = withBackupAndRollback('claude', [CLAUDE_SETTINGS], 'install', () => {
+      writeJsonAtomic(CLAUDE_SETTINGS, data);
     });
-    data.hooks[ev] = cleaned;
+    const status = getClaudeStatus();
+    return {
+      status,
+      summary: {
+        action: 'install',
+        agentId: 'claude',
+        backupPath,
+        addedEvents: CLAUDE_EVENTS.filter((e) => !beforeStatus.installedEvents.includes(e)),
+        removedEvents: [],
+        configPath: CLAUDE_SETTINGS
+      }
+    };
   }
-  writeJsonAtomic(CLAUDE_SETTINGS, data);
-  return getClaudeStatus();
-}
 
-function uninstallClaude() {
-  const data = readJsonSafe(CLAUDE_SETTINGS);
-  if (!data || typeof data !== 'object' || !data.hooks) return getClaudeStatus();
-  for (const ev of Object.keys(data.hooks)) {
-    const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : null;
-    if (!list) continue;
-    const cleaned = stripJellyPetFromGroups(list);
-    if (cleaned.length > 0) data.hooks[ev] = cleaned;
-    else delete data.hooks[ev];
+  function uninstallClaude() {
+    const parsed = readJsonStrict(CLAUDE_SETTINGS);
+    if (parsed.error) throw new Error(parsed.error);
+    const statusBefore = getClaudeStatus();
+    if (!parsed.exists || !parsed.data || !parsed.data.hooks) {
+      return {
+        status: statusBefore,
+        summary: { action: 'uninstall', agentId: 'claude', backupPath: null, addedEvents: [], removedEvents: [], configPath: CLAUDE_SETTINGS }
+      };
+    }
+
+    const data = structuredClone(parsed.data);
+    for (const ev of Object.keys(data.hooks)) {
+      const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : null;
+      if (!list) continue;
+      const cleaned = stripJellyPetFromGroups(list);
+      if (cleaned.length > 0) data.hooks[ev] = cleaned;
+      else delete data.hooks[ev];
+    }
+
+    const { backupPath } = withBackupAndRollback('claude', [CLAUDE_SETTINGS], 'uninstall', () => {
+      writeJsonAtomic(CLAUDE_SETTINGS, data);
+    });
+    return {
+      status: getClaudeStatus(),
+      summary: {
+        action: 'uninstall',
+        agentId: 'claude',
+        backupPath,
+        addedEvents: [],
+        removedEvents: statusBefore.installedEvents,
+        configPath: CLAUDE_SETTINGS
+      }
+    };
   }
-  writeJsonAtomic(CLAUDE_SETTINGS, data);
-  return getClaudeStatus();
-}
 
-// ---------- 2. Hermes Agent ----------
-function getHermesStatus() {
-  const detected = fs.existsSync(HERMES_DIR);
-  const installed = fs.existsSync(HERMES_YAML) && fs.existsSync(HERMES_HANDLER);
-  return {
-    id: 'hermes',
-    name: 'Hermes Agent',
-    detected,
-    installed,
-    partial: false,
-    installedEvents: installed ? ['agent:start', 'agent:step', 'agent:end', 'session:end'] : [],
-    totalEvents: 4,
-    configPath: HERMES_HOOK_DIR,
-    hint: '写入 ~/.hermes/hooks/jellypet/（HOOK.yaml + handler.py）'
-  };
-}
-
-function installHermes(port = 19527) {
-  fs.mkdirSync(HERMES_HOOK_DIR, { recursive: true });
-  const yamlText = [
-    'name: jellypet',
-    'description: Sync Hermes Agent activity state to JellyPet desktop pet',
-    'events:',
-    '  - agent:start',
-    '  - agent:step',
-    '  - agent:end',
-    '  - session:end',
-    ''
-  ].join('\n');
-  const pyText = [
-    'import json',
-    'import os',
-    'import urllib.request',
-    '',
-    `PORT = int(os.environ.get("JELLYPET_PORT", "${port}"))`,
-    '',
-    'EVENT_MAP = {',
-    '    "agent:start": "working",',
-    '    "agent:step": "working",',
-    '    "agent:end": "idle",',
-    '    "session:end": "idle",',
-    '}',
-    '',
-    'def handle(event_type, context=None):',
-    '    ctx = context if isinstance(context, dict) else {}',
-    '    state = EVENT_MAP.get(event_type, "idle")',
-    '    if event_type == "agent:end" and ctx.get("error"):',
-    '        state = "failed"',
-    '    sid = str(ctx.get("session_id") or ctx.get("chat_id") or "default")',
-    '    msg = " ".join(str(ctx.get("message") or "").split()).strip()',
-    '    real_title = (msg[:32] + "…") if len(msg) > 32 else msg',
-    '    payload = {',
-    '        "state": state,',
-    '        "sessionId": f"Hermes:{sid}",',
-    '        "agent": "Hermes",',
-    '        "title": real_title or "Hermes",',
-    '        "fallbackTitle": not bool(real_title),',
-    '    }',
-    '    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")',
-    '    req = urllib.request.Request(',
-    '        f"http://127.0.0.1:{PORT}/state",',
-    '        data=data,',
-    '        headers={"Content-Type": "application/json"},',
-    '        method="POST",',
-    '    )',
-    '    try:',
-    '        with urllib.request.urlopen(req, timeout=1.5):',
-    '            pass',
-    '    except Exception:',
-    '        pass',
-    ''
-  ].join('\n');
-  writeTextAtomic(HERMES_YAML, yamlText);
-  writeTextAtomic(HERMES_HANDLER, pyText);
-  return getHermesStatus();
-}
-
-function uninstallHermes() {
-  try { fs.rmSync(HERMES_HOOK_DIR, { recursive: true, force: true }); } catch {}
-  return getHermesStatus();
-}
-
-// ---------- 3. Kimi Code ----------
-function getKimiStatus() {
-  const detected = fs.existsSync(KIMI_DIR);
-  let text = '';
-  try { text = fs.readFileSync(KIMI_CONFIG, 'utf8'); } catch {}
-  const installed = text.includes(KIMI_START) && text.includes(KIMI_END);
-  return {
-    id: 'kimi',
-    name: 'Kimi Code',
-    detected,
-    installed,
-    partial: false,
-    installedEvents: installed ? KIMI_EVENTS.map((e) => e.event) : [],
-    totalEvents: KIMI_EVENTS.length,
-    configPath: KIMI_CONFIG,
-    hint: '写入 ~/.kimi-code/config.toml（独立区块，保留原有配置）'
-  };
-}
-
-function stripKimiBlock(text) {
-  const re = new RegExp(`\\n?${KIMI_START}[\\s\\S]*?${KIMI_END}\\n?`, 'g');
-  return text.replace(re, '\n').replace(/\n{3,}/g, '\n\n');
-}
-
-function installKimi() {
-  ensureScriptExecutable();
-  let text = '';
-  try { text = fs.readFileSync(KIMI_CONFIG, 'utf8'); } catch {}
-  text = stripKimiBlock(text).trimEnd();
-  const escaped = HOOK_SCRIPT.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  const lines = [KIMI_START];
-  for (const { event, state } of KIMI_EVENTS) {
-    lines.push('[[hooks]]');
-    lines.push(`event = "${event}"`);
-    lines.push(`command = "\\"${escaped}\\" ${state} \\"Kimi Code\\""`);
-    lines.push('timeout = 5');
-    lines.push('');
+  // ---------- 2. Hermes Agent ----------
+  function getHermesStatus() {
+    const detected = fs.existsSync(HERMES_DIR);
+    const hasYaml = fs.existsSync(HERMES_YAML);
+    const hasHandler = fs.existsSync(HERMES_HANDLER);
+    const installed = hasYaml && hasHandler;
+    const partial = (hasYaml || hasHandler) && !installed;
+    return {
+      id: 'hermes',
+      name: 'Hermes Agent',
+      detected,
+      installed: hasYaml || hasHandler,
+      partial,
+      stalePath: false,
+      needsRepair: partial,
+      configError: null,
+      installedEvents: installed ? HERMES_EVENTS : [],
+      totalEvents: HERMES_EVENTS.length,
+      configPath: HERMES_HOOK_DIR,
+      latestBackup: getLatestBackupInfo('hermes'),
+      hint: '写入 ~/.hermes/hooks/jellypet/（HOOK.yaml + handler.py）'
+    };
   }
-  lines.push(KIMI_END);
-  const next = (text ? text + '\n\n' : '') + lines.join('\n') + '\n';
-  writeTextAtomic(KIMI_CONFIG, next);
-  return getKimiStatus();
-}
 
-function uninstallKimi() {
-  if (!fs.existsSync(KIMI_CONFIG)) return getKimiStatus();
-  const text = fs.readFileSync(KIMI_CONFIG, 'utf8');
-  const cleaned = stripKimiBlock(text).trimEnd() + '\n';
-  writeTextAtomic(KIMI_CONFIG, cleaned);
-  return getKimiStatus();
-}
+  function installHermes(port = 19527) {
+    const yamlText = [
+      'name: jellypet',
+      'description: Sync Hermes Agent activity state to JellyPet desktop pet',
+      'events:',
+      '  - agent:start',
+      '  - agent:step',
+      '  - agent:end',
+      '  - session:end',
+      ''
+    ].join('\n');
+    const pyText = [
+      'import json',
+      'import os',
+      'import urllib.request',
+      '',
+      `PORT = int(os.environ.get("JELLYPET_PORT", "${port}"))`,
+      '',
+      'EVENT_MAP = {',
+      '    "agent:start": "working",',
+      '    "agent:step": "working",',
+      '    "agent:end": "idle",',
+      '    "session:end": "idle",',
+      '}',
+      '',
+      'def handle(event_type, context=None):',
+      '    ctx = context if isinstance(context, dict) else {}',
+      '    state = EVENT_MAP.get(event_type, "idle")',
+      '    if event_type == "agent:end" and ctx.get("error"):',
+      '        state = "failed"',
+      '    sid = str(ctx.get("session_id") or ctx.get("chat_id") or "default")',
+      '    msg = " ".join(str(ctx.get("message") or "").split()).strip()',
+      '    real_title = (msg[:32] + "…") if len(msg) > 32 else msg',
+      '    payload = {',
+      '        "state": state,',
+      '        "sessionId": f"Hermes:{sid}",',
+      '        "agent": "Hermes",',
+      '        "title": real_title or "Hermes",',
+      '        "fallbackTitle": not bool(real_title),',
+      '    }',
+      '    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")',
+      '    req = urllib.request.Request(',
+      '        f"http://127.0.0.1:{PORT}/state",',
+      '        data=data,',
+      '        headers={"Content-Type": "application/json"},',
+      '        method="POST",',
+      '    )',
+      '    try:',
+      '        with urllib.request.urlopen(req, timeout=1.5):',
+      '            pass',
+      '    except Exception:',
+      '        pass',
+      ''
+    ].join('\n');
 
-// ---------- 4. PI Agent ----------
-function getPiStatus() {
-  const detected = fs.existsSync(PI_DIR);
-  const installed = fs.existsSync(PI_EXT_FILE);
-  return {
-    id: 'pi',
-    name: 'PI Agent',
-    detected,
-    installed,
-    partial: false,
-    installedEvents: installed ? ['agent_start', 'ui_prompt_start', 'agent_settled', 'agent_end', 'session_shutdown'] : [],
-    totalEvents: 5,
-    configPath: PI_EXT_FILE,
-    hint: '写入 ~/.pi/agent/extensions/jellypet-status.ts'
-  };
-}
+    const { backupPath } = withBackupAndRollback('hermes', [HERMES_YAML, HERMES_HANDLER], 'install', () => {
+      fs.mkdirSync(HERMES_HOOK_DIR, { recursive: true });
+      writeTextAtomic(HERMES_YAML, yamlText);
+      writeTextAtomic(HERMES_HANDLER, pyText);
+    });
+    return {
+      status: getHermesStatus(),
+      summary: {
+        action: 'install',
+        agentId: 'hermes',
+        backupPath,
+        addedEvents: HERMES_EVENTS,
+        removedEvents: [],
+        configPath: HERMES_HOOK_DIR
+      }
+    };
+  }
 
-function installPi(port = 19527) {
-  const tsCode = `// @jellypet-managed-pi-extension
+  function uninstallHermes() {
+    const { backupPath } = withBackupAndRollback('hermes', [HERMES_YAML, HERMES_HANDLER], 'uninstall', () => {
+      try { fs.rmSync(HERMES_HOOK_DIR, { recursive: true, force: true }); } catch {}
+    });
+    return {
+      status: getHermesStatus(),
+      summary: {
+        action: 'uninstall',
+        agentId: 'hermes',
+        backupPath,
+        addedEvents: [],
+        removedEvents: HERMES_EVENTS,
+        configPath: HERMES_HOOK_DIR
+      }
+    };
+  }
+
+  // ---------- 3. Kimi Code ----------
+  function getKimiStatus() {
+    const detected = fs.existsSync(KIMI_DIR);
+    let text = '';
+    try { text = fs.readFileSync(KIMI_CONFIG, 'utf8'); } catch {}
+    const hasStart = text.includes(KIMI_START);
+    const hasEnd = text.includes(KIMI_END);
+    const installed = hasStart && hasEnd;
+    const partial = (hasStart || hasEnd) && !installed;
+    let stalePath = false;
+    if (installed) {
+      const m = text.match(new RegExp(`${KIMI_START}([\\s\\S]*?)${KIMI_END}`));
+      if (m && !m[1].includes(HOOK_SCRIPT)) stalePath = true;
+    }
+    return {
+      id: 'kimi',
+      name: 'Kimi Code',
+      detected,
+      installed: installed || partial,
+      partial,
+      stalePath: installed && stalePath,
+      needsRepair: partial || (installed && stalePath),
+      configError: null,
+      installedEvents: installed ? KIMI_EVENTS.map((e) => e.event) : [],
+      totalEvents: KIMI_EVENTS.length,
+      configPath: KIMI_CONFIG,
+      latestBackup: getLatestBackupInfo('kimi'),
+      hint: '写入 ~/.kimi-code/config.toml（独立区块，保留原有配置）'
+    };
+  }
+
+  function stripKimiBlock(text) {
+    const re = new RegExp(`\\n?${KIMI_START}[\\s\\S]*?${KIMI_END}\\n?`, 'g');
+    return text.replace(re, '\n').replace(/\n{3,}/g, '\n\n');
+  }
+
+  function installKimi() {
+    ensureScriptExecutable();
+    let text = '';
+    if (fs.existsSync(KIMI_CONFIG)) {
+      text = fs.readFileSync(KIMI_CONFIG, 'utf8');
+    }
+    const hasStart = text.includes(KIMI_START);
+    const hasEnd = text.includes(KIMI_END);
+    if (hasStart !== hasEnd) {
+      throw new Error('config.toml 中的 JellyPet 标记块不完整，请先恢复备份或手动检查');
+    }
+
+    text = stripKimiBlock(text).trimEnd();
+    const escaped = HOOK_SCRIPT.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const lines = [KIMI_START];
+    for (const { event, state } of KIMI_EVENTS) {
+      lines.push('[[hooks]]');
+      lines.push(`event = "${event}"`);
+      lines.push(`command = "\\"${escaped}\\" ${state} \\"Kimi Code\\""`);
+      lines.push('timeout = 5');
+      lines.push('');
+    }
+    lines.push(KIMI_END);
+    const next = (text ? text + '\n\n' : '') + lines.join('\n') + '\n';
+
+    const { backupPath } = withBackupAndRollback('kimi', [KIMI_CONFIG], 'install', () => {
+      writeTextAtomic(KIMI_CONFIG, next);
+    });
+    return {
+      status: getKimiStatus(),
+      summary: {
+        action: 'install',
+        agentId: 'kimi',
+        backupPath,
+        addedEvents: KIMI_EVENTS.map((e) => e.event),
+        removedEvents: [],
+        configPath: KIMI_CONFIG
+      }
+    };
+  }
+
+  function uninstallKimi() {
+    if (!fs.existsSync(KIMI_CONFIG)) {
+      return {
+        status: getKimiStatus(),
+        summary: { action: 'uninstall', agentId: 'kimi', backupPath: null, addedEvents: [], removedEvents: [], configPath: KIMI_CONFIG }
+      };
+    }
+    const text = fs.readFileSync(KIMI_CONFIG, 'utf8');
+    const cleaned = stripKimiBlock(text).trimEnd();
+    const next = cleaned ? cleaned + '\n' : '';
+    const { backupPath } = withBackupAndRollback('kimi', [KIMI_CONFIG], 'uninstall', () => {
+      writeTextAtomic(KIMI_CONFIG, next);
+    });
+    return {
+      status: getKimiStatus(),
+      summary: {
+        action: 'uninstall',
+        agentId: 'kimi',
+        backupPath,
+        addedEvents: [],
+        removedEvents: KIMI_EVENTS.map((e) => e.event),
+        configPath: KIMI_CONFIG
+      }
+    };
+  }
+
+  // ---------- 4. PI Agent ----------
+  function getPiStatus() {
+    const detected = fs.existsSync(PI_DIR);
+    const installed = fs.existsSync(PI_EXT_FILE);
+    return {
+      id: 'pi',
+      name: 'PI Agent',
+      detected,
+      installed,
+      partial: false,
+      stalePath: false,
+      needsRepair: false,
+      configError: null,
+      installedEvents: installed ? PI_EVENTS : [],
+      totalEvents: PI_EVENTS.length,
+      configPath: PI_EXT_FILE,
+      latestBackup: getLatestBackupInfo('pi'),
+      hint: '写入 ~/.pi/agent/extensions/jellypet-status.ts'
+    };
+  }
+
+  function installPi(port = 19527) {
+    const tsCode = `// @jellypet-managed-pi-extension
 import http from 'node:http'
 import path from 'node:path'
 
@@ -411,207 +710,454 @@ export default function (pi: any) {
   pi.on('session_shutdown', () => { active = false; promptDepth = 0; emit('idle') })
 }
 `;
-  writeTextAtomic(PI_EXT_FILE, tsCode);
-  return getPiStatus();
-}
-
-function uninstallPi() {
-  try { fs.rmSync(PI_EXT_FILE, { force: true }); } catch {}
-  return getPiStatus();
-}
-
-// ---------- 5. Antigravity ----------
-function getAntigravityStatus() {
-  const detected = fs.existsSync(ANTIGRAVITY_DIR) || fs.existsSync(path.join(HOME, '.gemini', 'antigravity'));
-  const data = readJsonSafe(ANTIGRAVITY_HOOKS);
-  const group = data && typeof data[ANTIGRAVITY_GROUP] === 'object' ? data[ANTIGRAVITY_GROUP] : null;
-  const installedEvents = group ? Object.keys(group) : [];
-  return {
-    id: 'antigravity',
-    name: 'Antigravity',
-    detected,
-    installed: installedEvents.length > 0,
-    partial: false,
-    installedEvents,
-    totalEvents: 4,
-    configPath: ANTIGRAVITY_HOOKS,
-    hint: '写入 ~/.gemini/config/hooks.json（独立 jellypet 分组）'
-  };
-}
-
-function installAntigravity() {
-  ensureScriptExecutable();
-  let data = readJsonSafe(ANTIGRAVITY_HOOKS);
-  if (!data || typeof data !== 'object') data = {};
-  data[ANTIGRAVITY_GROUP] = {
-    PreInvocation: [{ type: 'command', command: `"${HOOK_SCRIPT}" working "Antigravity"`, timeout: 5 }],
-    PostInvocation: [{ type: 'command', command: `"${HOOK_SCRIPT}" idle "Antigravity"`, timeout: 5 }],
-    Stop: [{ type: 'command', command: `"${HOOK_SCRIPT}" idle "Antigravity"`, timeout: 5 }],
-    PreToolUse: [{
-      matcher: '*',
-      hooks: [{ type: 'command', command: `"${HOOK_SCRIPT}" working "Antigravity"`, timeout: 5 }]
-    }]
-  };
-  writeJsonAtomic(ANTIGRAVITY_HOOKS, data);
-  return getAntigravityStatus();
-}
-
-function uninstallAntigravity() {
-  const data = readJsonSafe(ANTIGRAVITY_HOOKS);
-  if (!data || typeof data !== 'object') return getAntigravityStatus();
-  delete data[ANTIGRAVITY_GROUP];
-  writeJsonAtomic(ANTIGRAVITY_HOOKS, data);
-  return getAntigravityStatus();
-}
-
-// ---------- 6. MiniMax Code ----------
-function getMinimaxStatus() {
-  const detected = fs.existsSync(MINIMAX_DIR);
-  const data = readJsonSafe(MINIMAX_HOOKS);
-  const hooks = data && typeof data.hooks === 'object' ? data.hooks : {};
-  const installedEvents = [];
-  for (const { event } of MINIMAX_EVENTS) {
-    const list = Array.isArray(hooks[event]) ? hooks[event] : [];
-    const hit = list.some((group) =>
-      Array.isArray(group?.hooks) && group.hooks.some((h) => isJellyPetCommand(h?.command))
-    );
-    if (hit) installedEvents.push(event);
-  }
-  return {
-    id: 'minimax',
-    name: 'MiniMax Code',
-    detected,
-    installed: installedEvents.length > 0 && data?.enabled !== false,
-    partial: installedEvents.length > 0 && installedEvents.length < MINIMAX_EVENTS.length,
-    installedEvents,
-    totalEvents: MINIMAX_EVENTS.length,
-    configPath: MINIMAX_HOOKS,
-    hint: '写入 ~/.minimax/hooks.json（全局 User Hooks，0600 权限）'
-  };
-}
-
-function installMinimax() {
-  ensureScriptExecutable();
-  let data = readJsonSafe(MINIMAX_HOOKS);
-  if (!data || typeof data !== 'object') data = {};
-  data.enabled = true;
-  if (!data.hooks || typeof data.hooks !== 'object') data.hooks = {};
-
-  for (const { event, state, name } of MINIMAX_EVENTS) {
-    const list = Array.isArray(data.hooks[event]) ? data.hooks[event] : [];
-    const cleaned = stripJellyPetFromGroups(list);
-    cleaned.push({
-      hooks: [{
-        type: 'command',
-        name,
-        command: `"${HOOK_SCRIPT}" ${state} "MiniMax Code"`,
-        timeout: 5
-      }]
+    const { backupPath } = withBackupAndRollback('pi', [PI_EXT_FILE], 'install', () => {
+      writeTextAtomic(PI_EXT_FILE, tsCode);
     });
-    data.hooks[event] = cleaned;
+    return {
+      status: getPiStatus(),
+      summary: {
+        action: 'install',
+        agentId: 'pi',
+        backupPath,
+        addedEvents: PI_EVENTS,
+        removedEvents: [],
+        configPath: PI_EXT_FILE
+      }
+    };
   }
-  writeJsonAtomic(MINIMAX_HOOKS, data, 0o600);
-  return getMinimaxStatus();
-}
 
-function uninstallMinimax() {
-  const data = readJsonSafe(MINIMAX_HOOKS);
-  if (!data || typeof data !== 'object' || !data.hooks) return getMinimaxStatus();
-  for (const ev of Object.keys(data.hooks)) {
-    const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : null;
-    if (!list) continue;
-    const cleaned = stripJellyPetFromGroups(list);
-    if (cleaned.length > 0) data.hooks[ev] = cleaned;
-    else delete data.hooks[ev];
+  function uninstallPi() {
+    const { backupPath } = withBackupAndRollback('pi', [PI_EXT_FILE], 'uninstall', () => {
+      try { fs.rmSync(PI_EXT_FILE, { force: true }); } catch {}
+    });
+    return {
+      status: getPiStatus(),
+      summary: {
+        action: 'uninstall',
+        agentId: 'pi',
+        backupPath,
+        addedEvents: [],
+        removedEvents: PI_EVENTS,
+        configPath: PI_EXT_FILE
+      }
+    };
   }
-  writeJsonAtomic(MINIMAX_HOOKS, data, 0o600);
-  return getMinimaxStatus();
-}
 
-// ---------- 7. Codex CLI ----------
-function getCodexStatus() {
-  const detected = fs.existsSync(CODEX_DIR);
-  const data = readJsonSafe(CODEX_HOOKS);
-  const hooks = data && typeof data.hooks === 'object' ? data.hooks : {};
-  const installedEvents = [];
-  for (const ev of CODEX_EVENTS) {
-    const list = Array.isArray(hooks[ev]) ? hooks[ev] : [];
-    const hit = list.some((group) =>
-      Array.isArray(group?.hooks) && group.hooks.some((h) => isJellyPetCommand(h?.command))
-    );
-    if (hit) installedEvents.push(ev);
+  // ---------- 5. Antigravity ----------
+  function getAntigravityStatus() {
+    const detected = fs.existsSync(ANTIGRAVITY_DIR) || fs.existsSync(path.join(HOME, '.gemini', 'antigravity'));
+    const parsed = readJsonStrict(ANTIGRAVITY_HOOKS);
+    const data = parsed.data;
+    const group = data && typeof data[ANTIGRAVITY_GROUP] === 'object' ? data[ANTIGRAVITY_GROUP] : null;
+    const installedEvents = group ? Object.keys(group) : [];
+    const installed = installedEvents.length > 0;
+    const partial = installed && installedEvents.length < ANTIGRAVITY_EVENTS.length;
+
+    let stalePath = false;
+    if (group) {
+      const serialized = JSON.stringify(group);
+      if (serialized.includes(MARKER) && !serialized.includes(HOOK_SCRIPT)) stalePath = true;
+    }
+
+    return {
+      id: 'antigravity',
+      name: 'Antigravity',
+      detected,
+      installed,
+      partial,
+      stalePath: installed && stalePath,
+      needsRepair: installed && (partial || stalePath),
+      configError: parsed.error,
+      installedEvents,
+      totalEvents: ANTIGRAVITY_EVENTS.length,
+      configPath: ANTIGRAVITY_HOOKS,
+      latestBackup: getLatestBackupInfo('antigravity'),
+      hint: '写入 ~/.gemini/config/hooks.json（独立 jellypet 分组）'
+    };
   }
+
+  function installAntigravity() {
+    ensureScriptExecutable();
+    const parsed = readJsonStrict(ANTIGRAVITY_HOOKS);
+    if (parsed.error) throw new Error(parsed.error);
+    const data = parsed.data ? structuredClone(parsed.data) : {};
+    data[ANTIGRAVITY_GROUP] = {
+      PreInvocation: [{ type: 'command', command: `"${HOOK_SCRIPT}" working "Antigravity"`, timeout: 5 }],
+      PostInvocation: [{ type: 'command', command: `"${HOOK_SCRIPT}" idle "Antigravity"`, timeout: 5 }],
+      Stop: [{ type: 'command', command: `"${HOOK_SCRIPT}" idle "Antigravity"`, timeout: 5 }],
+      PreToolUse: [{
+        matcher: '*',
+        hooks: [{ type: 'command', command: `"${HOOK_SCRIPT}" working "Antigravity"`, timeout: 5 }]
+      }]
+    };
+    const { backupPath } = withBackupAndRollback('antigravity', [ANTIGRAVITY_HOOKS], 'install', () => {
+      writeJsonAtomic(ANTIGRAVITY_HOOKS, data);
+    });
+    return {
+      status: getAntigravityStatus(),
+      summary: {
+        action: 'install',
+        agentId: 'antigravity',
+        backupPath,
+        addedEvents: ANTIGRAVITY_EVENTS,
+        removedEvents: [],
+        configPath: ANTIGRAVITY_HOOKS
+      }
+    };
+  }
+
+  function uninstallAntigravity() {
+    const parsed = readJsonStrict(ANTIGRAVITY_HOOKS);
+    if (parsed.error) throw new Error(parsed.error);
+    const before = getAntigravityStatus();
+    if (!parsed.exists || !parsed.data) {
+      return {
+        status: before,
+        summary: { action: 'uninstall', agentId: 'antigravity', backupPath: null, addedEvents: [], removedEvents: [], configPath: ANTIGRAVITY_HOOKS }
+      };
+    }
+    const data = structuredClone(parsed.data);
+    delete data[ANTIGRAVITY_GROUP];
+    const { backupPath } = withBackupAndRollback('antigravity', [ANTIGRAVITY_HOOKS], 'uninstall', () => {
+      writeJsonAtomic(ANTIGRAVITY_HOOKS, data);
+    });
+    return {
+      status: getAntigravityStatus(),
+      summary: {
+        action: 'uninstall',
+        agentId: 'antigravity',
+        backupPath,
+        addedEvents: [],
+        removedEvents: before.installedEvents,
+        configPath: ANTIGRAVITY_HOOKS
+      }
+    };
+  }
+
+  // ---------- 6. MiniMax Code ----------
+  function getMinimaxStatus() {
+    const detected = fs.existsSync(MINIMAX_DIR);
+    const parsed = readJsonStrict(MINIMAX_HOOKS);
+    const data = parsed.data;
+    const hooks = data && typeof data.hooks === 'object' ? data.hooks : {};
+    const installedEvents = [];
+    let stalePath = false;
+
+    for (const { event } of MINIMAX_EVENTS) {
+      const list = Array.isArray(hooks[event]) ? hooks[event] : [];
+      for (const group of list) {
+        if (!Array.isArray(group?.hooks)) continue;
+        const matched = group.hooks.filter((h) => isJellyPetCommand(h?.command));
+        if (matched.length > 0) {
+          installedEvents.push(event);
+          if (matched.some((h) => !isCurrentScriptCommand(h?.command))) stalePath = true;
+          break;
+        }
+      }
+    }
+    const installed = installedEvents.length > 0 && data?.enabled !== false;
+    const partial = installedEvents.length > 0 && installedEvents.length < MINIMAX_EVENTS.length;
+    return {
+      id: 'minimax',
+      name: 'MiniMax Code',
+      detected,
+      installed,
+      partial,
+      stalePath: installed && stalePath,
+      needsRepair: installed && (partial || stalePath),
+      configError: parsed.error,
+      installedEvents,
+      totalEvents: MINIMAX_EVENTS.length,
+      configPath: MINIMAX_HOOKS,
+      latestBackup: getLatestBackupInfo('minimax'),
+      hint: '写入 ~/.minimax/hooks.json（全局 User Hooks，0600 权限）'
+    };
+  }
+
+  function installMinimax() {
+    ensureScriptExecutable();
+    const parsed = readJsonStrict(MINIMAX_HOOKS);
+    if (parsed.error) throw new Error(parsed.error);
+    const before = getMinimaxStatus();
+    const data = parsed.data ? structuredClone(parsed.data) : {};
+    data.enabled = true;
+    if (!data.hooks || typeof data.hooks !== 'object' || Array.isArray(data.hooks)) {
+      if (data.hooks !== undefined) throw new Error('hooks.json 中 hooks 字段不是对象，已中止修改');
+      data.hooks = {};
+    }
+
+    for (const { event, state, name } of MINIMAX_EVENTS) {
+      const list = Array.isArray(data.hooks[event]) ? data.hooks[event] : [];
+      const cleaned = stripJellyPetFromGroups(list);
+      cleaned.push({
+        hooks: [{
+          type: 'command',
+          name,
+          command: `"${HOOK_SCRIPT}" ${state} "MiniMax Code"`,
+          timeout: 5
+        }]
+      });
+      data.hooks[event] = cleaned;
+    }
+
+    const { backupPath } = withBackupAndRollback('minimax', [MINIMAX_HOOKS], 'install', () => {
+      writeJsonAtomic(MINIMAX_HOOKS, data, 0o600);
+    });
+    return {
+      status: getMinimaxStatus(),
+      summary: {
+        action: 'install',
+        agentId: 'minimax',
+        backupPath,
+        addedEvents: MINIMAX_EVENTS.map((e) => e.event).filter((e) => !before.installedEvents.includes(e)),
+        removedEvents: [],
+        configPath: MINIMAX_HOOKS
+      }
+    };
+  }
+
+  function uninstallMinimax() {
+    const parsed = readJsonStrict(MINIMAX_HOOKS);
+    if (parsed.error) throw new Error(parsed.error);
+    const before = getMinimaxStatus();
+    if (!parsed.exists || !parsed.data || !parsed.data.hooks) {
+      return {
+        status: before,
+        summary: { action: 'uninstall', agentId: 'minimax', backupPath: null, addedEvents: [], removedEvents: [], configPath: MINIMAX_HOOKS }
+      };
+    }
+    const data = structuredClone(parsed.data);
+    for (const ev of Object.keys(data.hooks)) {
+      const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : null;
+      if (!list) continue;
+      const cleaned = stripJellyPetFromGroups(list);
+      if (cleaned.length > 0) data.hooks[ev] = cleaned;
+      else delete data.hooks[ev];
+    }
+    const { backupPath } = withBackupAndRollback('minimax', [MINIMAX_HOOKS], 'uninstall', () => {
+      writeJsonAtomic(MINIMAX_HOOKS, data, 0o600);
+    });
+    return {
+      status: getMinimaxStatus(),
+      summary: {
+        action: 'uninstall',
+        agentId: 'minimax',
+        backupPath,
+        addedEvents: [],
+        removedEvents: before.installedEvents,
+        configPath: MINIMAX_HOOKS
+      }
+    };
+  }
+
+  // ---------- 7. Codex CLI ----------
+  function getCodexStatus() {
+    const detected = fs.existsSync(CODEX_DIR);
+    const parsed = readJsonStrict(CODEX_HOOKS);
+    const data = parsed.data;
+    const hooks = data && typeof data.hooks === 'object' ? data.hooks : {};
+    const installedEvents = [];
+    let stalePath = false;
+
+    for (const ev of CODEX_EVENTS) {
+      const list = Array.isArray(hooks[ev]) ? hooks[ev] : [];
+      for (const group of list) {
+        if (!Array.isArray(group?.hooks)) continue;
+        const matched = group.hooks.filter((h) => isJellyPetCommand(h?.command));
+        if (matched.length > 0) {
+          installedEvents.push(ev);
+          if (matched.some((h) => !isCurrentScriptCommand(h?.command))) stalePath = true;
+          break;
+        }
+      }
+    }
+    const installed = installedEvents.length > 0;
+    const partial = installed && installedEvents.length < CODEX_EVENTS.length;
+    return {
+      id: 'codex',
+      name: 'Codex CLI',
+      detected,
+      installed,
+      partial,
+      stalePath: installed && stalePath,
+      needsRepair: installed && (partial || stalePath),
+      configError: parsed.error,
+      installedEvents,
+      totalEvents: CODEX_EVENTS.length,
+      configPath: CODEX_HOOKS,
+      latestBackup: getLatestBackupInfo('codex'),
+      hint: '写入 ~/.codex/hooks.json（保留原有 hooks）'
+    };
+  }
+
+  function installCodex() {
+    ensureScriptExecutable();
+    const parsed = readJsonStrict(CODEX_HOOKS);
+    if (parsed.error) throw new Error(parsed.error);
+    const before = getCodexStatus();
+    const data = parsed.data ? structuredClone(parsed.data) : {};
+    if (!data.hooks || typeof data.hooks !== 'object' || Array.isArray(data.hooks)) {
+      if (data.hooks !== undefined) throw new Error('hooks.json 中 hooks 字段不是对象，已中止修改');
+      data.hooks = {};
+    }
+
+    const cmd = `"${HOOK_SCRIPT}" "" "Codex"`;
+    for (const ev of CODEX_EVENTS) {
+      const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : [];
+      const cleaned = stripJellyPetFromGroups(list);
+      cleaned.push({ hooks: [{ type: 'command', command: cmd, timeout: 5 }] });
+      data.hooks[ev] = cleaned;
+    }
+
+    const { backupPath } = withBackupAndRollback('codex', [CODEX_HOOKS], 'install', () => {
+      writeJsonAtomic(CODEX_HOOKS, data);
+    });
+    return {
+      status: getCodexStatus(),
+      summary: {
+        action: 'install',
+        agentId: 'codex',
+        backupPath,
+        addedEvents: CODEX_EVENTS.filter((e) => !before.installedEvents.includes(e)),
+        removedEvents: [],
+        configPath: CODEX_HOOKS
+      }
+    };
+  }
+
+  function uninstallCodex() {
+    const parsed = readJsonStrict(CODEX_HOOKS);
+    if (parsed.error) throw new Error(parsed.error);
+    const before = getCodexStatus();
+    if (!parsed.exists || !parsed.data || !parsed.data.hooks) {
+      return {
+        status: before,
+        summary: { action: 'uninstall', agentId: 'codex', backupPath: null, addedEvents: [], removedEvents: [], configPath: CODEX_HOOKS }
+      };
+    }
+    const data = structuredClone(parsed.data);
+    for (const ev of Object.keys(data.hooks)) {
+      const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : null;
+      if (!list) continue;
+      const cleaned = stripJellyPetFromGroups(list);
+      if (cleaned.length > 0) data.hooks[ev] = cleaned;
+      else delete data.hooks[ev];
+    }
+    const { backupPath } = withBackupAndRollback('codex', [CODEX_HOOKS], 'uninstall', () => {
+      writeJsonAtomic(CODEX_HOOKS, data);
+    });
+    return {
+      status: getCodexStatus(),
+      summary: {
+        action: 'uninstall',
+        agentId: 'codex',
+        backupPath,
+        addedEvents: [],
+        removedEvents: before.installedEvents,
+        configPath: CODEX_HOOKS
+      }
+    };
+  }
+
+  function getAgentStatus(agentId) {
+    switch (agentId) {
+      case 'claude': return getClaudeStatus();
+      case 'hermes': return getHermesStatus();
+      case 'kimi': return getKimiStatus();
+      case 'pi': return getPiStatus();
+      case 'antigravity': return getAntigravityStatus();
+      case 'minimax': return getMinimaxStatus();
+      case 'codex': return getCodexStatus();
+      default: throw new Error('unknown agent: ' + agentId);
+    }
+  }
+
+  function listHooks(port = 19527) {
+    return {
+      scriptPath: HOOK_SCRIPT,
+      backupDir: BACKUP_DIR,
+      endpoint: `http://127.0.0.1:${port}/state`,
+      agents: [
+        getClaudeStatus(),
+        getHermesStatus(),
+        getKimiStatus(),
+        getPiStatus(),
+        getAntigravityStatus(),
+        getMinimaxStatus(),
+        getCodexStatus()
+      ]
+    };
+  }
+
+  function toggleHookWithSummary(agentId, enable, port = 19527) {
+    switch (agentId) {
+      case 'claude': return enable ? installClaude() : uninstallClaude();
+      case 'hermes': return enable ? installHermes(port) : uninstallHermes();
+      case 'kimi': return enable ? installKimi() : uninstallKimi();
+      case 'pi': return enable ? installPi(port) : uninstallPi();
+      case 'antigravity': return enable ? installAntigravity() : uninstallAntigravity();
+      case 'minimax': return enable ? installMinimax() : uninstallMinimax();
+      case 'codex': return enable ? installCodex() : uninstallCodex();
+      default: throw new Error('unknown agent: ' + agentId);
+    }
+  }
+
+  function toggleHook(agentId, enable, port = 19527) {
+    return toggleHookWithSummary(agentId, enable, port).status;
+  }
+
+  function repairHook(agentId, port = 19527) {
+    return toggleHookWithSummary(agentId, true, port);
+  }
+
+  function restoreHookBackup(agentId, backupId = null) {
+    getAgentStatus(agentId); // validate agentId
+    const backups = listBackups(agentId);
+    if (backups.length === 0) {
+      throw new Error('没有可用的备份记录');
+    }
+    const target = backupId
+      ? backups.find((b) => b.id === backupId)
+      : backups[0];
+    if (!target) {
+      throw new Error('未找到指定备份: ' + backupId);
+    }
+    restoreFromBackupFile(target.backupPath);
+    return {
+      status: getAgentStatus(agentId),
+      restored: target
+    };
+  }
+
   return {
-    id: 'codex',
-    name: 'Codex CLI',
-    detected,
-    installed: installedEvents.length > 0,
-    partial: installedEvents.length > 0 && installedEvents.length < CODEX_EVENTS.length,
-    installedEvents,
-    totalEvents: CODEX_EVENTS.length,
-    configPath: CODEX_HOOKS,
-    hint: '写入 ~/.codex/hooks.json（保留原有 hooks）'
+    hookScriptPath: HOOK_SCRIPT,
+    backupDir: BACKUP_DIR,
+    listHooks,
+    toggleHook,
+    toggleHookWithSummary,
+    repairHook,
+    listBackups,
+    restoreHookBackup,
+    getAgentStatus
   };
 }
 
-function installCodex() {
-  ensureScriptExecutable();
-  let data = readJsonSafe(CODEX_HOOKS);
-  if (!data || typeof data !== 'object') data = {};
-  if (!data.hooks || typeof data.hooks !== 'object') data.hooks = {};
+let defaultManager = createHooksManager();
 
-  const cmd = `"${HOOK_SCRIPT}" "" "Codex"`;
-  for (const ev of CODEX_EVENTS) {
-    const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : [];
-    const cleaned = stripJellyPetFromGroups(list);
-    cleaned.push({ hooks: [{ type: 'command', command: cmd, timeout: 5 }] });
-    data.hooks[ev] = cleaned;
-  }
-  writeJsonAtomic(CODEX_HOOKS, data);
-  return getCodexStatus();
+function configureHooksManager(options) {
+  defaultManager = createHooksManager(options);
+  return defaultManager;
 }
 
-function uninstallCodex() {
-  const data = readJsonSafe(CODEX_HOOKS);
-  if (!data || typeof data !== 'object' || !data.hooks) return getCodexStatus();
-  for (const ev of Object.keys(data.hooks)) {
-    const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : null;
-    if (!list) continue;
-    const cleaned = stripJellyPetFromGroups(list);
-    if (cleaned.length > 0) data.hooks[ev] = cleaned;
-    else delete data.hooks[ev];
-  }
-  writeJsonAtomic(CODEX_HOOKS, data);
-  return getCodexStatus();
-}
-
-function listHooks(port = 19527) {
-  return {
-    scriptPath: HOOK_SCRIPT,
-    endpoint: `http://127.0.0.1:${port}/state`,
-    agents: [
-      getClaudeStatus(),
-      getHermesStatus(),
-      getKimiStatus(),
-      getPiStatus(),
-      getAntigravityStatus(),
-      getMinimaxStatus(),
-      getCodexStatus()
-    ]
-  };
-}
-
-function toggleHook(agentId, enable, port = 19527) {
-  switch (agentId) {
-    case 'claude': return enable ? installClaude() : uninstallClaude();
-    case 'hermes': return enable ? installHermes(port) : uninstallHermes();
-    case 'kimi': return enable ? installKimi() : uninstallKimi();
-    case 'pi': return enable ? installPi(port) : uninstallPi();
-    case 'antigravity': return enable ? installAntigravity() : uninstallAntigravity();
-    case 'minimax': return enable ? installMinimax() : uninstallMinimax();
-    case 'codex': return enable ? installCodex() : uninstallCodex();
-    default: throw new Error('unknown agent: ' + agentId);
-  }
-}
-
-module.exports = { listHooks, toggleHook };
+module.exports = {
+  createHooksManager,
+  configureHooksManager,
+  resolveDefaultHookScriptPath,
+  listHooks: (...args) => defaultManager.listHooks(...args),
+  toggleHook: (...args) => defaultManager.toggleHook(...args),
+  toggleHookWithSummary: (...args) => defaultManager.toggleHookWithSummary(...args),
+  repairHook: (...args) => defaultManager.repairHook(...args),
+  listBackups: (...args) => defaultManager.listBackups(...args),
+  restoreHookBackup: (...args) => defaultManager.restoreHookBackup(...args),
+  getAgentStatus: (...args) => defaultManager.getAgentStatus(...args)
+};

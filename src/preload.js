@@ -47,5 +47,10 @@ contextBridge.exposeInMainWorld('jp', {
     const handler = (_e, fx) => cb(fx);
     ipcRenderer.on('jp:fx', handler);
     return () => ipcRenderer.removeListener('jp:fx', handler);
+  },
+  onPomodoroTick: (cb) => {
+    const handler = (_e, tick) => cb(tick);
+    ipcRenderer.on('jp:pomodoro-tick', handler);
+    return () => ipcRenderer.removeListener('jp:pomodoro-tick', handler);
   }
 });

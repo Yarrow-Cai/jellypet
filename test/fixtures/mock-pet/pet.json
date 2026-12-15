@@ -1,0 +1,8 @@
+{
+  "id": "mock-pet",
+  "renderer": "three",
+  "three": {
+    "file": "pet.js",
+    "scene": "mock-jelly"
+  }
+}
