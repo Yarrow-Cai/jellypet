@@ -242,6 +242,10 @@ function updateSessionState(payload = {}) {
   if (next.state === 'working' && next.toolName && !next.progressText) {
     next.progressText = describeTool(next.toolName, next.detail, 'progress');
   }
+  // 没走审批桥的「等你确认」（旧版钩子 / 其它 Agent）：同样写出具体要做什么
+  if (next.state === 'waiting' && next.toolName && !next.text && !next.permission) {
+    next.text = describeTool(next.toolName, next.detail, 'ask');
+  }
   const { status, triggerFx } = sessionStore.updateSessionState(next);
   pushStatus(status);
   syncActivePalette();

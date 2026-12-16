@@ -147,6 +147,20 @@ test('waiting sessions keep the approval card when a later notification arrives'
   assert.equal(store.listStaleWaiting(0).length, 0);
 });
 
+test('a tool-specific ask survives the vaguer notification that follows it', () => {
+  let now = 1000;
+  const store = createSessionStore({ nowFn: () => now });
+  // 旧版钩子：PermissionRequest 走 /state，带工具名（main 会把 text 写成「想运行：…」）
+  store.updateSessionState({ sessionId: 'c:4', state: 'waiting', toolName: 'Bash', detail: 'npm test', text: '想运行：npm test' });
+  now += 6000;
+  const { status } = store.updateSessionState({ sessionId: 'c:4', state: 'waiting', text: 'Claude needs your permission to use Bash' });
+  assert.equal(status.conversations[0].text, '想运行：npm test');
+  // 下一次确认换了工具：用新的文案
+  store.updateSessionState({ sessionId: 'c:4', state: 'working' });
+  store.updateSessionState({ sessionId: 'c:4', state: 'waiting', text: 'Claude needs your permission' });
+  assert.equal(store.sessions.get('c:4').text, 'Claude needs your permission');
+});
+
 test('setPermission swaps the card without changing the session state', () => {
   const store = createSessionStore({ nowFn: () => 1 });
   assert.equal(store.setPermission('missing', {}), null);
