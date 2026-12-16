@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('jpSettings', {
   testMulti: () => ipcRenderer.invoke('settings:test-multi'),
   testDizzy: () => ipcRenderer.invoke('settings:test-dizzy'),
   testExpr: (expr) => ipcRenderer.invoke('settings:test-expr', expr),
+  testAction: (name) => ipcRenderer.invoke('settings:test-action', name),
+  previewPalette: (agents) => ipcRenderer.invoke('settings:preview-palette', { agents }),
   pomodoroStart: (minutes, mode) => ipcRenderer.invoke('settings:pomodoro-start', { minutes, mode }),
   pomodoroStop: () => ipcRenderer.invoke('settings:pomodoro-stop'),
   testRemind: () => ipcRenderer.invoke('settings:test-remind'),

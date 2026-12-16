@@ -11,6 +11,17 @@ contextBridge.exposeInMainWorld('jp', {
   dismissConversation: (id) => ipcRenderer.send('jp:dismiss-conv', id),
   dismissAllConversations: () => ipcRenderer.send('jp:dismiss-all-conv'),
   openConversation: (id) => ipcRenderer.send('jp:open-conv', id),
+  decidePermission: (id, decision) => ipcRenderer.send('jp:permission-decide', { id, decision }),
+  onLift: (cb) => {
+    const handler = (_e, lift) => cb(lift);
+    ipcRenderer.on('jp:lift', handler);
+    return () => ipcRenderer.removeListener('jp:lift', handler);
+  },
+  onSnapDone: (cb) => {
+    const handler = (_e, side) => cb(side);
+    ipcRenderer.on('jp:snap-done', handler);
+    return () => ipcRenderer.removeListener('jp:snap-done', handler);
+  },
   onOffset: (cb) => {
     const handler = (_e, off) => cb(off);
     ipcRenderer.on('jp:offset', handler);
