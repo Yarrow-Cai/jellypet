@@ -216,13 +216,16 @@ function createSessionStore({ nowFn = () => Date.now() } = {}) {
       const wasFailed = prev && prev.state === 'failed';
       const startedAt = (prev && isBusy(prev)) ? prev.startedAt : now;
 
-      // 审批卡片的详情比之后到来的 Notification 文案更具体：等待期间保留它
+      // 审批卡片 / 带工具名的确认文案比之后到来的 Notification 文案更具体：等待期间保留它
       let permission = null;
+      const toolAsk = state === 'waiting' && typeof payload.toolName === 'string' && payload.toolName.trim() !== '';
       if (state === 'waiting') {
         if (payload.permission && typeof payload.permission === 'object') {
           permission = payload.permission;
         } else if (prev?.permission) {
           permission = prev.permission;
+          text = prev.text || text;
+        } else if (wasWaiting && prev.toolAsk && !toolAsk) {
           text = prev.text || text;
         }
       }
@@ -241,6 +244,7 @@ function createSessionStore({ nowFn = () => Date.now() } = {}) {
         termProgram: pick('termProgram'),
         itermSessionId: pick('itermSessionId'),
         permission,
+        toolAsk: state === 'waiting' && (toolAsk || Boolean(permission) || Boolean(wasWaiting && prev.toolAsk)),
         waitingSince: state === 'waiting' ? (wasWaiting && prev.waitingSince ? prev.waitingSince : now) : 0,
         startedAt,
         updatedAt: now,
