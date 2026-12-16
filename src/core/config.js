@@ -10,6 +10,10 @@ const DEFAULT_CONFIG = Object.freeze({
   edgeClip: 45,
   skin: 'classic',       // classic | mint | sakura | sunset | cyber
   agentColors: true,     // 不同 Agent 干活时自动切换果冻颜色
+  agentMix: true,        // 多个 Agent 同时干活时身体混色流动
+  agentPalettes: {},     // 用户自定义 Agent 主色 { 'Claude Code': '#e8733a' }
+  permissionWaitSec: 60, // 气泡审批等待秒数（0=只展示不拦截）
+  idleAntics: true,      // 空闲时偶尔墩墩 / 倒挂时晃一晃
   edgeCrawl: true,       // 贴边自动爬行
   sound: true,           // Q 弹音效与提醒音
   remindMinutes: 0       // 0=关闭，>0 久坐提醒间隔（分钟）
@@ -18,6 +22,7 @@ const DEFAULT_CONFIG = Object.freeze({
 const ALLOWED_SCALES = new Set([0.75, 1, 1.25, 1.5]);
 const ALLOWED_EDGE_CLIPS = new Set([0, 45, 90]);
 const ALLOWED_REMIND_MINUTES = new Set([0, 30, 45, 60]);
+const ALLOWED_PERMISSION_WAITS = new Set([0, 30, 60, 120, 300]);
 
 // 皮肤预设（center / edge / glow，24-bit RGB）
 const SKINS = Object.freeze({
@@ -45,9 +50,108 @@ const BOOLEAN_KEYS = new Set([
   'passthrough',
   'autoLaunch',
   'agentColors',
+  'agentMix',
+  'idleAntics',
   'edgeCrawl',
   'sound'
 ]);
+
+const HEX_RE = /^#?([0-9a-f]{6})$/i;
+
+function parseHexColor(value) {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffff) return value;
+  if (typeof value !== 'string') return null;
+  const m = value.trim().match(HEX_RE);
+  return m ? parseInt(m[1], 16) : null;
+}
+
+function toHexString(n) {
+  return '#' + (n >>> 0).toString(16).padStart(6, '0').slice(-6);
+}
+
+function rgbToHsl(n) {
+  const r = ((n >> 16) & 255) / 255;
+  const g = ((n >> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h;
+  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return { h: h / 6, s, l };
+}
+
+function hslToRgb({ h, s, l }) {
+  const hue = (p, q, t) => {
+    let x = t;
+    if (x < 0) x += 1;
+    if (x > 1) x -= 1;
+    if (x < 1 / 6) return p + (q - p) * 6 * x;
+    if (x < 1 / 2) return q;
+    if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
+    return p;
+  };
+  let r;
+  let g;
+  let b;
+  if (s === 0) {
+    r = g = b = l;
+  } else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    r = hue(p, q, h + 1 / 3);
+    g = hue(p, q, h);
+    b = hue(p, q, h - 1 / 3);
+  }
+  const to = (v) => Math.max(0, Math.min(255, Math.round(v * 255)));
+  return (to(r) << 16) | (to(g) << 8) | to(b);
+}
+
+/**
+ * From one main color, derive the jelly's center / edge / glow triple
+ * (edge a bit lighter, glow a pale tint), matching how the built-in palettes are tuned.
+ */
+function derivePalette(mainColor) {
+  const center = parseHexColor(mainColor);
+  if (center === null) return null;
+  const { h, s, l } = rgbToHsl(center);
+  return {
+    center,
+    edge: hslToRgb({ h, s: Math.min(1, s * 1.05), l: Math.min(0.8, l + 0.15) }),
+    glow: hslToRgb({ h, s: Math.min(1, s * 0.9), l: Math.max(0.86, Math.min(0.92, l + 0.32)) })
+  };
+}
+
+/** Palette for an agent: user-picked main color wins, then the built-in palette, else null. */
+function getAgentPalette(agent, cfg) {
+  if (!agent) return null;
+  const custom = cfg && cfg.agentPalettes && cfg.agentPalettes[agent];
+  if (custom) {
+    const derived = derivePalette(custom);
+    if (derived) return derived;
+  }
+  return AGENT_PALETTES[agent] || null;
+}
+
+function sanitizeAgentPalettes(value, base) {
+  const out = { ...(base && typeof base === 'object' && !Array.isArray(base) ? base : {}) };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  for (const [agent, color] of Object.entries(value)) {
+    if (!Object.prototype.hasOwnProperty.call(AGENT_PALETTES, agent)) continue;
+    if (color === null || color === '') {
+      delete out[agent];
+      continue;
+    }
+    const n = parseHexColor(color);
+    if (n !== null) out[agent] = toHexString(n);
+  }
+  return out;
+}
 
 /**
  * Validate and sanitize a partial or full config object against the allowed schema.
@@ -92,6 +196,17 @@ function sanitizeConfig(patch, base = DEFAULT_CONFIG) {
     }
   }
 
+  if ('permissionWaitSec' in patch) {
+    const w = Number(patch.permissionWaitSec);
+    if (ALLOWED_PERMISSION_WAITS.has(w)) next.permissionWaitSec = w;
+  }
+
+  // 嵌套对象不能复用 base 的引用，否则后续 patch 会改到旧配置
+  next.agentPalettes = sanitizeAgentPalettes(
+    'agentPalettes' in patch ? patch.agentPalettes : null,
+    next.agentPalettes
+  );
+
   return next;
 }
 
@@ -120,6 +235,11 @@ module.exports = {
   ALLOWED_SCALES,
   ALLOWED_EDGE_CLIPS,
   ALLOWED_REMIND_MINUTES,
+  ALLOWED_PERMISSION_WAITS,
+  parseHexColor,
+  toHexString,
+  derivePalette,
+  getAgentPalette,
   sanitizeConfig,
   loadConfigFromFile,
   saveConfigToFile

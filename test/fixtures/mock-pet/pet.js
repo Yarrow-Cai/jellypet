@@ -18,6 +18,9 @@ window.DaimonPetThree = {
       noteActivity() {},
       debugSlimeOverride() {},
       setPalette() {},
+      setPaletteMix() {},
+      setBodyFx() {},
+      plead() {},
       setCrawlMotion() {}
     };
   }

@@ -58,7 +58,9 @@ jellypet/
 │   ├── main.js              主进程：窗口 / 拖动 / 吸附 / 托盘 / 管理面板 / 状态口
 │   ├── preload.js           宠物窗 bridge（bounds / dragBy / snap / 光标 / 偏移）
 │   ├── host.html            容器页：iframe + 宿主协议应答 + 命中测试
-│   ├── widget-shim.js       注入宠物页：DaimonWidget 仿真 + 拖动 + 贴边形变
+│   ├── widget-shim.js       注入宠物页：DaimonWidget 仿真 + 拖动 + 贴边形变 + 审批按钮 + 墩墩/钟摆/小动作
+│   ├── pet-assets.js        素材诊断 + 对原版 pet.js 的运行时补丁（混色着色器 / 身体形变 / 哭唧唧接口）
+│   ├── core/                纯逻辑（配置 / 几何 / 会话状态机 / hook 事件文案与审批规则），全部有单测
 │   ├── settings.html/js     管理面板（外观 / 交互 / 状态测试 / 窗口）
 │   └── settings-preload.js  管理面板 bridge
 ├── assets/trayTemplate*.png 菜单栏果冻图标（单色模板图，18px + @2x）
@@ -81,14 +83,34 @@ jellypet/
 配置落在 Electron 的 `userData` 目录（macOS：`~/Library/Application Support/JellyPet/jellypet-config.json`），重启保留。
 窗口被甩出屏幕时另有看门狗：每 2 秒检查球体可见比例，低于 35% 自动拉回；也可 `POST http://127.0.0.1:19527/reset`。
 
+## Agent 联动
+
+钩子把每个事件（`UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `PermissionRequest` / `Notification` / `Stop`…）连同工具名、命令摘要、
+所在终端（`__CFBundleIdentifier` / `TERM_PROGRAM` / `ITERM_SESSION_ID`）一起报给桌宠：
+
+- **气泡写具体的事**：干活时显示「运行 npm test」「编辑 src/main.js」，要确认时显示「想运行：rm -rf build」或 Agent 想问的问题。
+- **点气泡回到那个终端**：按上报的 bundle id 激活对应 App；iTerm2 精确选中发起的那个 session，VS Code / Cursor 等编辑器打开对应项目窗口。
+- **在气泡里允许 / 拒绝**（Claude Code）：`PermissionRequest` 钩子把请求挂到 `POST /permission`，气泡里出现「允许 / 拒绝 / 终端」和倒计时。
+  - 危险命令（`rm -rf`、`sudo`、`git push --force`、`curl | sh`…）标红，「允许」要点两次。
+  - 你切回发起请求的终端、点了「终端」、等待超时（管理面板可选 30 秒～5 分钟，或关闭只显示），或会话已经往下走，都会把决定交还终端原生确认。
+  - JellyPet 没开时钩子什么都不输出，Claude Code 照常弹自己的确认。
+  - 只能在终端回答的（`AskUserQuestion`、`ExitPlanMode`）只显示内容、不给按钮。
+- **干活小动作**（限频 7 秒一次）：敲命令时细碎抖动、改代码时三角眼、读文件时眼睛左右扫、联网时星星眼、派子任务时墩一下。
+- **哭唧唧**：等你确认超过 45 秒（最多 3 次）、任务失败、在气泡里点了拒绝。
+- **收工**：超过 1 分钟的长任务结束时墩墩三连 + 星星眼；短任务眨眼跳一下。
+- **多 Agent 混色**：2–4 个不同 Agent 同时在跑时，它们的颜色在身体里沿涡旋带流动混合（生气时让位给红色）。每个 Agent 的主色可在管理面板里改，边缘色和光晕自动推算。
+
+已经接过 Claude Code 钩子的，升级后在「Agent Hooks」页会看到「需更新 · 支持气泡审批」，点「修复」即可（补上 `PostToolUse`，并把 `PermissionRequest` 换成审批桥）。
+
 ## 跑起来
 
 ```bash
 npm start                       # 正常起窗口（无素材时自动进入导入向导）
 npm run check                   # JS 语法检查
-npm test                        # 核心单测（配置 / 几何吸附 / 会话状态机 / 素材诊断 / Hooks 备份回滚）
-npm run test:smoke              # Electron 冒烟测试（使用自制测试替身 + 端口冲突回退）
+npm test                        # 核心单测（配置 / 几何吸附 / 会话状态机 / 素材诊断 / Hooks 备份回滚 / 审批与混色）
+npm run test:smoke              # Electron 冒烟测试（测试替身 + 端口冲突回退 + 气泡审批往返）
 ./node_modules/.bin/electron . --capture /tmp/a.png --state working   # 自检截图（7 秒后退出）
+./node_modules/.bin/electron . --dev-script ./x.js   # 源码模式：页面就绪后把内部 API 交给脚本（截图 / 触发动作），跑完退出
 ```
 
 ### macOS 打包（不含 Kimi 原始素材）
@@ -116,12 +138,15 @@ curl -X POST http://127.0.0.1:19527/state -d '{"state":"idle"}'
 ```
 
 状态映射：`working` → 气泡「正在思考…」；`waiting` → 需确认；`failed` → 「任务已中断」；`idle` → 只留宠物。
-钩子脚本：`hooks/agent-state.sh working|waiting|failed|idle`（也支持从 Claude/Codex hook 的 stdin JSON 自动推断）。
+钩子脚本：`hooks/agent-state.sh working|waiting|failed|idle`（也支持从 Claude/Codex hook 的 stdin JSON 自动推断）；
+`hooks/agent-state.sh permission "Claude Code"` 是审批桥：POST `/permission` 后一直等，拿到决定就按 Claude Code `PermissionRequest` 的格式输出 `allow` / `deny`。
 
 ## 贴边吸附怎么做的
 
 0. **macOS 会把窗口夹在屏幕内**（y 最小 = 工作区顶，横向最多探出 ~86px），所以光挪窗口，球永远够不到上边。
-   现在窗口撞到系统限制后，剩余位移转成**内容偏移**（iframe translate），宠物继续跟着手走；偏移量在回到可移动区域时又「还」给窗口，视觉上无跳变。
+   横向撞到系统限制后，剩余位移转成**内容偏移**（iframe translate），宠物继续跟着手走；偏移量在回到可移动区域时又「还」给窗口，视觉上无跳变。
+   纵向往上则用原版的 `daimon-pet:anchor` 协议把宠物**在页面里抬高**（lift），窗口停在工作区顶，球顶刚好贴住菜单栏下沿；往下拖时先把抬高量还回去再动窗口。
+   倒挂在顶边时不爬行，改成**钟摆**：落定、被点一下、或空闲时荡一荡（贴边剪切 `dockRock` 做衰减摆动，挂点不动）。
 1. 松手时按**球体真实 bounds**（渲染层 `getBodyBounds()` 上报，不是硬编码估算）到屏幕四边的距离判边，阈值 60px，所以窗口可以探出屏幕、球正好抵住边。
 2. 窗口缓动滑过去（每 14ms 一步、三次方缓出），不是瞬移。
 3. 形变走宠物自带的 `debugSlimeOverride({ax, ay, blend})`（注意纵向符号要取反：贴顶传 `ay: +1` 才是平顶） —— 这正是它内部 tick 里 `setEdgeStick` 的入口，
@@ -142,4 +167,7 @@ curl -X POST http://127.0.0.1:19527/state -d '{"state":"idle"}'
 - [x] 一键 Agent Hooks 管理面板（Claude Code / Hermes / Kimi Code / PI / Antigravity / MiniMax Code / Codex，含严格 JSON 校验、独立备份与回滚）
 - [x] 素材自动搜索、导入向导、兼容诊断（Doctor）、单实例锁与端口冲突回退
 - [x] 单元测试 + Electron 冒烟测试 + GitHub Actions CI + macOS 打包配置（DMG / ZIP，排除版权素材并解包 Hook 脚本）
+- [x] Agent 联动：气泡显示具体命令/问题、点气泡回到对应终端、Claude Code 气泡审批（允许 / 拒绝 / 交还终端）、工具小动作
+- [x] 哭唧唧（久等 / 失败 / 被拒）、史莱姆墩墩、顶边吸附 + 倒挂钟摆、空闲小动作
+- [x] 多 Agent 混色流动着色器 + 管理面板 Agent 取色与混色预览
 - [ ] 正式签名与 Apple 公证（需本机 Developer ID 证书与公证凭据）

@@ -132,6 +132,136 @@ const PATCH_RULES = [
     apply(code) {
       return code.replace(this.anchor, 'this.pettingMs>=1200&&!this.shyFired');
     }
+  },
+  // ---- 多 Agent 混色流动：uniform 必须在材质创建时就声明，编译后再加不会上传 ----
+  {
+    id: 'mixUniforms',
+    label: '多 Agent 混色 uniform',
+    critical: false,
+    anchor: 'dockRock:{value:0},petOpacity:{value:1},',
+    alreadyMarker: 'jpMixCount:{value:0},jpMixAmount:{value:0},',
+    apply(code) {
+      const trio = '{value:[new We,new We,new We,new We]}';
+      return code.replace(
+        this.anchor,
+        `dockRock:{value:0},jpMixCount:{value:0},jpMixAmount:{value:0},jpMixCenter:${trio},jpMixEdge:${trio},jpMixGlow:${trio},petOpacity:{value:1},`
+      );
+    }
+  },
+  {
+    id: 'mixShaderDecl',
+    label: '混色着色器声明',
+    critical: false,
+    anchor: 'uniform float shutdownSweepX;\n      varying vec3 vNormal;',
+    alreadyMarker: 'uniform vec3 jpMixCenter[4];',
+    apply(code) {
+      return code.replace(
+        this.anchor,
+        'uniform float shutdownSweepX;\n' +
+        '      uniform float time;\n' +
+        '      uniform float jpMixCount;\n' +
+        '      uniform float jpMixAmount;\n' +
+        '      uniform vec3 jpMixCenter[4];\n' +
+        '      uniform vec3 jpMixEdge[4];\n' +
+        '      uniform vec3 jpMixGlow[4];\n' +
+        '      varying vec3 vNormal;'
+      );
+    }
+  },
+  {
+    id: 'mixShaderFlow',
+    label: '混色流动着色',
+    critical: false,
+    anchor: 'vec3 baseColor = mix(centerColor, edgeColor, colorFalloff);\n        vec3 glow = glowColor * pow(fresnel, 1.5) * 1.3;',
+    alreadyMarker: 'vec3 baseColor = mix(jpC, jpE, colorFalloff);',
+    apply(code) {
+      // 物体空间坐标随球体自转，再叠一层随时间的涡旋，N 种颜色沿环形带高斯过渡
+      const glsl = [
+        'vec3 jpC = centerColor;',
+        'vec3 jpE = edgeColor;',
+        'vec3 jpG = glowColor;',
+        'if (jpMixAmount > 0.001 && jpMixCount > 1.5) {',
+        '  vec3 jq = normalize(vLocalPos);',
+        '  float jt = time * 0.42;',
+        '  float jsw = atan(jq.z, jq.x) + 1.25 * sin(jq.y * 2.6 + jt) + 0.55 * sin((jq.x - jq.z) * 3.4 - jt * 1.3);',
+        '  float ju = fract(jsw * 0.15915494 + jt * 0.06);',
+        '  vec3 mC = vec3(0.0); vec3 mE = vec3(0.0); vec3 mG = vec3(0.0); float jws = 0.0;',
+        '  for (int k = 0; k < 4; k++) {',
+        '    if (float(k) >= jpMixCount) break;',
+        '    float jc = (float(k) + 0.5) / jpMixCount;',
+        '    float jd = abs(ju - jc); jd = min(jd, 1.0 - jd);',
+        '    float jw = exp(-pow(jd * jpMixCount * 2.2, 2.0));',
+        '    mC += jpMixCenter[k] * jw; mE += jpMixEdge[k] * jw; mG += jpMixGlow[k] * jw; jws += jw;',
+        '  }',
+        '  jws = max(jws, 0.0001);',
+        '  jpC = mix(centerColor, mC / jws, jpMixAmount);',
+        '  jpE = mix(edgeColor, mE / jws, jpMixAmount);',
+        '  jpG = mix(glowColor, mG / jws, jpMixAmount);',
+        '}',
+        'vec3 baseColor = mix(jpC, jpE, colorFalloff);',
+        'vec3 glow = jpG * pow(fresnel, 1.5) * 1.3;'
+      ].join('\n        ');
+      return code.replace(this.anchor, glsl);
+    }
+  },
+  {
+    id: 'mixAmountTick',
+    label: '混色淡入淡出（生气时让位红色）',
+    critical: false,
+    anchor: 'let j=Q.blend>.5&&d.getIdleTimer()',
+    alreadyMarker: 'const jpTg=(U._jpMixTarget||0)*(1-L);',
+    apply(code) {
+      return code.replace(
+        this.anchor,
+        '{const U=c.uniforms;if(U.jpMixAmount){const jpTg=(U._jpMixTarget||0)*(1-L);U.jpMixAmount.value+=(jpTg-U.jpMixAmount.value)*Math.min(1,2.5*b);Math.abs(jpTg-U.jpMixAmount.value)<.002&&(U.jpMixAmount.value=jpTg)}}' + this.anchor
+      );
+    }
+  },
+  // ---- 宿主驱动的身体形变（墩墩 / 钟摆等新动作）----
+  {
+    id: 'bodyFxTick',
+    label: '宿主身体形变（墩墩）',
+    critical: false,
+    anchor: 'a.position.y+=bt*(Math.cos(p)-1)}let Zt=i.eyePair.position.clone();',
+    alreadyMarker: 'const jb=c.uniforms._jpBody;',
+    apply(code) {
+      return code.replace(
+        this.anchor,
+        'a.position.y+=bt*(Math.cos(p)-1)}{const jb=c.uniforms._jpBody;if(jb){a.scale.x*=jb.sx;a.scale.y*=jb.sy;a.scale.z*=jb.sz;a.position.x+=jb.dx;a.position.y+=jb.dy;a.rotation.z+=jb.rz}}let Zt=i.eyePair.position.clone();'
+      );
+    }
+  },
+  {
+    id: 'jellyFxApi',
+    label: '混色 / 形变 / 哭唧唧接口',
+    critical: false,
+    anchor: 'getState:()=>me,',
+    alreadyMarker: 'setPaletteMix(list){const U=c.uniforms;',
+    apply(code) {
+      const api =
+        'setPaletteMix(list){const U=c.uniforms;if(!U.jpMixCenter)return;const arr=Array.isArray(list)?list.slice(0,4):[];' +
+          'arr.forEach((p,k)=>{U.jpMixCenter.value[k].set(p.center);U.jpMixEdge.value[k].set(p.edge);U.jpMixGlow.value[k].set(p.glow)});' +
+          'arr.length>=2?(U.jpMixCount.value=arr.length,U._jpMixTarget=1):(U._jpMixTarget=0)},' +
+        'setBodyFx(fx){c.uniforms._jpBody=fx?{sx:+fx.sx||1,sy:+fx.sy||1,sz:+fx.sz||+fx.sx||1,dx:+fx.dx||0,dy:+fx.dy||0,rz:+fx.rz||0}:null},' +
+        'plead(sec){f.trigger(sec>0?sec:2.5)},';
+      return code.replace(this.anchor, this.anchor + api);
+    }
+  },
+  {
+    id: 'jellyFxHandle',
+    label: 'threePetHandle 新动作方法',
+    critical: false,
+    anchor: 'debugSlimeOverride(B){Y||(_e=B,n.noteActivity())}',
+    alreadyMarker: ',setPaletteMix(B){Y||t||(r.setPaletteMix(B)',
+    apply(code) {
+      return code.replace(
+        this.anchor,
+        this.anchor +
+          ',setPaletteMix(B){Y||t||(r.setPaletteMix(B),n.noteActivity())}' +
+          ',setBodyFx(B){Y||t||(r.setBodyFx(B),n.noteActivity())}' +
+          ',plead(B){Y||t||(r.plead(B),n.noteActivity())}'
+      );
+    }
   }
 ];
 

@@ -18,13 +18,26 @@ const {
   computeEnsureVisiblePosition,
   computeSnapTarget,
   computeViewportSafeArea,
-  computeResetPosition
+  computeResetPosition,
+  effectiveBodyRect,
+  maxLiftFor,
+  consumeLiftOnDrag,
+  consumeOffsetOnDrag
 } = require('./core/geometry');
 const {
   resolvePaletteForState,
+  resolveMixForState,
   statusFor,
   createSessionStore
 } = require('./core/sessions');
+const {
+  TERMINAL_ONLY_TOOLS,
+  toolCategory,
+  describeTool,
+  isDangerous,
+  shouldReleasePending
+} = require('./core/agent-events');
+const { getAgentPalette, AGENT_PALETTES } = require('./core/config');
 const petAssets = require('./pet-assets');
 const hooksManager = require('./hooks-manager');
 
@@ -60,9 +73,14 @@ let config = { ...DEFAULT_CONFIG };
 let petContext = { dir: USER_PET_DIR, sourceType: 'none', report: null };
 
 let dockSide = null;
+// 渲染层上报的球体矩形（iframe 坐标）及上报时宠物在 iframe 内被“抬起”的像素
 let bodyRect = { x: 145, y: 259, width: 73, height: 73 };
+let bodyLift = 0;
 let canvasRect = { x: 58.5, y: 177, width: 243, height: 243 };
 let contentOffset = { x: 0, y: 0 };
+// macOS 不让窗口越过菜单栏：窗口顶到工作区上沿后，剩下的上移量改为把宠物在页面内抬高（原版 anchor 协议），
+// 球体就能真正贴到顶边，且下方整窗高度都留给气泡
+let petLift = 0;
 let petScale = 1;
 let isDraggingWin = false;
 let isHoveringPet = false;
@@ -72,7 +90,7 @@ const sessionStore = createSessionStore();
 const sessions = sessionStore.sessions;
 
 // ---------- 单实例锁 ----------
-const allowMulti = process.env.JELLYPET_ALLOW_MULTI_INSTANCE === '1' || process.argv.includes('--capture') || process.argv.includes('--smoke-test');
+const allowMulti = process.env.JELLYPET_ALLOW_MULTI_INSTANCE === '1' || process.argv.includes('--capture') || process.argv.includes('--smoke-test') || process.argv.includes('--dev-script');
 const gotInstanceLock = allowMulti ? true : app.requestSingleInstanceLock();
 
 if (!gotInstanceLock) {
@@ -122,20 +140,35 @@ function saveConfig() {
   }
 }
 
+/** Ball rect in window coordinates for the current lift (the reported rect may predate a lift change). */
+function ballRect() {
+  return effectiveBodyRect(bodyRect, bodyLift, petLift);
+}
+
+function setLift(next) {
+  const v = Math.round(Math.max(0, Math.min(maxLiftFor(bodyRect, bodyLift), Number(next) || 0)));
+  if (v === petLift) return;
+  petLift = v;
+  if (win && !win.isDestroyed()) win.webContents.send('jp:lift', petLift);
+}
+
 function applyClampOffset() {
-  contentOffset = clampOffset(contentOffset, bodyRect, canvasRect, config.edgeClip, WIN_W, WIN_H);
+  contentOffset = clampOffset(contentOffset, ballRect(), canvasRect, config.edgeClip, WIN_W, WIN_H);
 }
 
 function ensureVisible() {
   if (!win || win.isDestroyed()) return;
   const b = win.getBounds();
   const disp = screen.getDisplayMatching(b);
-  const res = computeEnsureVisiblePosition(b, bodyRect, contentOffset, disp.bounds, 0.35);
+  const res = computeEnsureVisiblePosition(b, ballRect(), contentOffset, disp.bounds, 0.35);
   if (!res.needsMove) return;
 
   contentOffset = { x: 0, y: 0 };
+  setLift(0);
   sendOffset();
-  win.setPosition(res.x, res.y);
+  const base = effectiveBodyRect(bodyRect, bodyLift, 0);
+  const again = computeEnsureVisiblePosition(b, base, contentOffset, disp.bounds, 0.35);
+  win.setPosition(again.x, again.y);
 }
 
 function sendViewportSafeArea() {
@@ -165,17 +198,186 @@ function sendFx(fx) {
   }
 }
 
+let palettePreviewUntil = 0;
+
 function syncActivePalette() {
+  if (Date.now() < palettePreviewUntil) return; // 管理面板正在预览配色
   const list = sessionStore.getActiveSessions();
-  sendFx({ palette: resolvePaletteForState(list, config), soundEnabled: Boolean(config.sound) });
+  sendFx({
+    palette: resolvePaletteForState(list, config),
+    mix: resolveMixForState(list, config),
+    soundEnabled: Boolean(config.sound),
+    idleAntics: config.idleAntics !== false
+  });
 }
 
-function updateSessionState(payload) {
-  const { status, triggerFx } = sessionStore.updateSessionState(payload);
-  if (win && !win.isDestroyed()) win.webContents.send('jp:status', status);
+function pushStatus(status) {
+  if (status && win && !win.isDestroyed()) win.webContents.send('jp:status', status);
+}
+
+// 干活时的小动作：按工具类型给一点反馈，限频避免一直抖
+let lastToolFxAt = 0;
+const TOOL_FX_INTERVAL_MS = 7000;
+
+function maybeToolFx(payload) {
+  if (payload.event !== 'PreToolUse' || payload.state !== 'working') return;
+  const cat = toolCategory(payload.toolName);
+  const now = Date.now();
+  if (!cat || now - lastToolFxAt < TOOL_FX_INTERVAL_MS) return;
+  lastToolFxAt = now;
+  sendFx({ toolFx: cat });
+}
+
+function updateSessionState(payload = {}) {
+  const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '';
+  // 会话已越过某个待审批请求（终端里处理了 / 回合结束），放行钩子，别让它干等
+  if (sessionId && payload.event) {
+    for (const entry of [...pendingPermissions.values()]) {
+      if (entry.sessionId === sessionId && shouldReleasePending(payload.event, entry, payload)) {
+        resolvePermission(entry.id, null, 'moved-on', { silent: true });
+      }
+    }
+  }
+  const next = { ...payload };
+  if (next.state === 'working' && next.toolName && !next.progressText) {
+    next.progressText = describeTool(next.toolName, next.detail, 'progress');
+  }
+  const { status, triggerFx } = sessionStore.updateSessionState(next);
+  pushStatus(status);
   syncActivePalette();
   if (triggerFx) sendFx(triggerFx);
+  else maybeToolFx(next);
   return status;
+}
+
+// ---------- 气泡审批（Claude Code PermissionRequest） ----------
+// 钩子把请求 POST 到 /permission 后一直等响应；这里持有响应直到：气泡里点了允许/拒绝、
+// 用户切回了发起请求的终端、超时、或会话已经往下走。拿不到决定就回 null，终端照常弹原生确认。
+const pendingPermissions = new Map();
+let permissionSeq = 0;
+
+function frontmostBundleId() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'darwin') return resolve('');
+    execFile('osascript', ['-e', 'id of application (path to frontmost application as text)'], { timeout: 1500 }, (err, stdout) => {
+      resolve(err ? '' : String(stdout || '').trim());
+    });
+  });
+}
+
+function permissionCardText(meta) {
+  return describeTool(meta.toolName, meta.detail, 'ask');
+}
+
+function showPermissionCard(entry) {
+  updateSessionState({
+    ...entry.body,
+    sessionId: entry.sessionId,
+    state: 'waiting',
+    text: permissionCardText(entry.meta),
+    permission: entry.meta
+  });
+}
+
+function resolvePermission(id, decision, reason, { silent = false } = {}) {
+  const entry = pendingPermissions.get(id);
+  if (!entry || entry.resolved) return false;
+  entry.resolved = true;
+  pendingPermissions.delete(id);
+  clearTimeout(entry.timer);
+  clearInterval(entry.poll);
+  if (entry.res) {
+    try {
+      entry.res.writeHead(200, { 'content-type': 'application/json' });
+      entry.res.end(JSON.stringify({ ok: true, decision: decision || null, reason }));
+    } catch {}
+  }
+  if (silent) return true;
+
+  const session = sessions.get(entry.sessionId);
+  const queued = [...pendingPermissions.values()].find((e) => e.sessionId === entry.sessionId);
+  if (queued) {
+    // 同一会话还有排队的审批（并行子任务）：直接换下一张卡
+    if (decision === 'deny') sendFx({ plead: 1.6, sfx: 'deny' });
+    else if (decision === 'allow') sendFx({ sfx: 'allow' });
+    showPermissionCard(queued);
+    return true;
+  }
+  if (decision === 'allow' || decision === 'deny') {
+    const label = decision === 'allow' ? '已允许' : '已拒绝';
+    updateSessionState({
+      state: 'working',
+      sessionId: entry.sessionId,
+      progressText: `${label}：${describeTool(entry.toolName, entry.detail, 'progress')}`
+    });
+    sendFx(decision === 'allow'
+      ? { action: 'jump', sfx: 'allow' }
+      : { plead: 1.6, sfx: 'deny' });
+  } else if (session && session.state === 'waiting' && session.permission && session.permission.id === id) {
+    // 交给终端：保留卡片但去掉按钮，文案提示去终端确认
+    pushStatus(sessionStore.setPermission(entry.sessionId, {
+      ...session.permission,
+      interactive: false,
+      handoff: reason === 'aborted' ? '' : '请在终端里确认'
+    }));
+  }
+  return true;
+}
+
+function handlePermissionRequest(body, res) {
+  const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : 'Agent:default';
+  const toolName = typeof body.toolName === 'string' ? body.toolName.slice(0, 80) : '';
+  const detail = typeof body.detail === 'string' ? body.detail.slice(0, 200) : '';
+  const waitSec = Number(config.permissionWaitSec) || 0;
+  const interactive = waitSec > 0 && !TERMINAL_ONLY_TOOLS.has(toolName);
+  const id = `perm-${Date.now().toString(36)}-${++permissionSeq}`;
+  const meta = {
+    id,
+    toolName,
+    detail,
+    danger: isDangerous(toolName, detail),
+    interactive,
+    expiresAt: interactive ? Date.now() + waitSec * 1000 : 0
+  };
+
+  const entry = {
+    id,
+    sessionId,
+    toolName,
+    detail,
+    meta,
+    body,
+    toolKey: typeof body.toolKey === 'string' ? body.toolKey : '',
+    bundleId: typeof body.appBundleId === 'string' ? body.appBundleId : '',
+    res,
+    resolved: false,
+    timer: null,
+    poll: null
+  };
+  const busyAhead = [...pendingPermissions.values()].some((e) => e.sessionId === sessionId);
+  pendingPermissions.set(id, entry);
+  if (busyAhead) {
+    // 前面还有一张卡没处理：排队，等它解决后再展示
+    updateSessionState({ ...body, sessionId, state: 'waiting' });
+  } else {
+    showPermissionCard(entry);
+  }
+
+  if (!interactive) {
+    resolvePermission(id, null, 'display-only');
+    return;
+  }
+  entry.timer = setTimeout(() => resolvePermission(id, null, 'timeout'), waitSec * 1000);
+  // 钩子进程被杀（用户按 Esc、Claude Code 已在别处拿到决定）→ 连接断开，收起按钮
+  if (res) res.on('close', () => resolvePermission(id, null, 'aborted'));
+  if (entry.bundleId && entry.bundleId !== 'com.github.Electron') {
+    const checkFront = async () => {
+      if (entry.resolved) return;
+      if ((await frontmostBundleId()) === entry.bundleId) resolvePermission(id, null, 'terminal-focused');
+    };
+    checkFront();
+    entry.poll = setInterval(checkFront, 800);
+  }
 }
 
 function guardLocalNavigation(contents) {
@@ -300,16 +502,23 @@ async function startStateServer() {
       res.end(JSON.stringify({ ok: true, bounds: win ? win.getBounds() : null }));
       return;
     }
-    if (req.method === 'POST' && req.url === '/state') {
+    if (req.method === 'POST' && (req.url === '/state' || req.url === '/permission')) {
       let body = '';
-      req.on('data', (c) => { body += c; if (body.length > 8192) req.destroy(); });
+      req.on('data', (c) => { body += c; if (body.length > 16384) req.destroy(); });
       req.on('end', () => {
         let parsed = {};
         try {
           parsed = JSON.parse(body || '{}');
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
         } catch {
           res.writeHead(400, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'invalid json' }));
+          return;
+        }
+        delete parsed.permission; // 审批元数据只能由宿主生成
+        if (req.url === '/permission') {
+          // 响应会被持有到有结果为止（见 handlePermissionRequest）；客户端只能提交请求，决定只能来自宠物窗口的点击
+          handlePermissionRequest(parsed, res);
           return;
         }
         const status = updateSessionState(parsed);
@@ -375,6 +584,23 @@ function createWindow() {
     runSmokeTest(outPath).catch((err) => {
       console.error('[jellypet] smoke test failed:', err);
       app.exit(1);
+    });
+  }
+
+  // 开发脚本模式（仅源码运行）：electron . --dev-script ./x.js → 页面就绪后把内部 API 交给脚本，跑完退出
+  const devIdx = process.argv.indexOf('--dev-script');
+  if (devIdx > -1 && !app.isPackaged) {
+    const file = path.resolve(process.argv[devIdx + 1] || '');
+    win.webContents.on('console-message', (_e, level, message) => {
+      if (process.env.JP_VERBOSE) console.log(`[renderer:${level}] ${message}`);
+    });
+    win.webContents.once('did-finish-load', () => {
+      setTimeout(() => {
+        Promise.resolve()
+          .then(() => require(file)(createDevApi()))
+          .catch((err) => console.error('[jellypet] dev script failed:', err && err.stack ? err.stack : err))
+          .finally(() => app.quit());
+      }, 3500);
     });
   }
 
@@ -513,7 +739,11 @@ function createWindow() {
     });
   }
 
-  win.webContents.on('did-finish-load', () => { applyConfig(); sendViewportSafeArea(); });
+  win.webContents.on('did-finish-load', () => {
+    applyConfig();
+    sendViewportSafeArea();
+    if (petLift > 0) win.webContents.send('jp:lift', petLift); // 重载后页面回到默认锚点，补发一次
+  });
   win.on('moved', () => sendViewportSafeArea());
   win.on('resized', () => sendViewportSafeArea());
 
@@ -557,6 +787,35 @@ function createWindow() {
   win.on('closed', () => { clearInterval(cursorTimer); clearInterval(visibleTimer); win = null; });
 }
 
+function createDevApi() {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  return {
+    wait,
+    win: () => win,
+    settingsWin: () => settingsWin,
+    openSettings: (tab) => createSettingsWindow(tab || null),
+    updateSessionState,
+    handlePermissionRequest,
+    sendFx,
+    dockToTop,
+    resetPosition,
+    sessions,
+    pendingPermissions,
+    screen,
+    statePort: () => actualStatePort,
+    exec: (js) => win.webContents.executeJavaScript(js),
+    execSettings: (js) => settingsWin.webContents.executeJavaScript(js),
+    post: (msg) => win.webContents.executeJavaScript(`window.postMessage(${JSON.stringify(msg)},'*')`),
+    geometry: () => ({ bounds: win.getBounds(), workArea: screen.getDisplayMatching(win.getBounds()).workArea, petLift, contentOffset, bodyRect, bodyLift, ball: ballRect(), dockSide }),
+    capture: async (out, target = 'pet') => {
+      const wc = target === 'settings' ? settingsWin.webContents : win.webContents;
+      const img = await wc.capturePage();
+      fs.writeFileSync(out, img.toPNG());
+      return out;
+    }
+  };
+}
+
 async function runSmokeTest(outPath) {
   await new Promise((resolve) => {
     if (win && !win.webContents.isLoading()) return resolve();
@@ -576,6 +835,37 @@ async function runSmokeTest(outPath) {
     await new Promise((r) => setTimeout(r, 150));
   }
 
+  // 气泡审批往返：钩子 POST /permission 挂起 → 宠物窗口里点允许/拒绝 → 钩子拿到决定
+  const permissionRoundTrip = async (decision) => {
+    const pending = httpJsonRequest('POST', `http://127.0.0.1:${actualStatePort}/permission`, {
+      sessionId: 'smoke:perm',
+      agent: 'Claude Code',
+      title: 'Smoke Permission',
+      toolName: 'Bash',
+      detail: 'npm test'
+    });
+    let entry = null;
+    for (let i = 0; i < 40 && !entry; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      entry = [...pendingPermissions.values()].find((e) => e.sessionId === 'smoke:perm') || null;
+    }
+    if (!entry) return { decision: 'never-pending' };
+    const card = sessions.get('smoke:perm');
+    await win.webContents.executeJavaScript(`window.jp.decidePermission(${JSON.stringify(entry.id)}, ${JSON.stringify(decision)})`);
+    const res = await pending;
+    const after = sessions.get('smoke:perm');
+    return {
+      decision: res.decision,
+      cardText: card?.text || '',
+      cardInteractive: Boolean(card?.permission?.interactive),
+      stateAfter: after?.state,
+      progressAfter: after?.progressText || ''
+    };
+  };
+  const permissionAllow = await permissionRoundTrip('allow');
+  const permissionDeny = await permissionRoundTrip('deny');
+  updateSessionState({ sessionId: 'smoke:perm', state: 'idle', silent: true });
+
   const beforeDrag = win.getBounds();
   await win.webContents.executeJavaScript("window.postMessage({type:'jellypet:drag',dx:-30,dy:-20},'*')");
   await new Promise((r) => setTimeout(r, 250));
@@ -593,6 +883,7 @@ async function runSmokeTest(outPath) {
   await settingsWin.webContents.executeJavaScript("document.querySelector('[data-scale=\"1.25\"]').click()");
   await new Promise((r) => setTimeout(r, 300));
   const scaledBounds = win.getBounds();
+  const agentGridItems = await settingsWin.webContents.executeJavaScript("document.querySelectorAll('#agentGrid .agent-item').length");
 
   await settingsWin.webContents.executeJavaScript("document.querySelector('[data-pomo=\"25\"]').click()");
   await new Promise((r) => setTimeout(r, 300));
@@ -615,6 +906,9 @@ async function runSmokeTest(outPath) {
     pomoActiveSessions,
     pomoAfterStopSessions,
     pomoBubbleText,
+    permissionAllow,
+    permissionDeny,
+    agentGridItems,
     settingsLoaded: Boolean(settingsWin && !settingsWin.isDestroyed())
   };
 
@@ -677,38 +971,62 @@ ipcMain.handle('jp:snap', async () => {
     bounds: b,
     workArea: wa,
     screenBottom,
-    bodyRect,
+    bodyRect: ballRect(),
     contentOffset,
     threshold: 60
   });
   if (!target) { dockSide = null; ensureVisible(); return null; }
+  return animateDock(target.dx, target.dy, target.side);
+});
 
-  const { dx, dy, side } = target;
-  const from = { x: b.x, y: b.y };
+/** Slide the ball by (dx, dy) onto `side`, turning blocked upward motion into lift frame by frame. */
+async function animateDock(dx, dy, side) {
+  if (!win || win.isDestroyed()) return null;
+  const b = win.getBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  // 纵向用“虚拟窗口 y”（不受菜单栏限制的位置）做插值：窗口到顶后，剩余位移逐帧转成 lift，球不会在最后一帧跳一下
+  const fromX = b.x;
+  const fromVY = b.y - petLift;
   const steps = 12;
   for (let i = 1; i <= steps; i++) {
     if (!win) return null;
     const t = i / steps;
     const e = 1 - Math.pow(1 - t, 3);
-    win.setPosition(Math.round(from.x + dx * e), Math.round(from.y + dy * e));
+    const vy = Math.round(fromVY + dy * e);
+    const wy = Math.max(vy, wa.y);
+    win.setPosition(Math.round(fromX + dx * e), wy);
+    setLift(wy - vy);
     await new Promise((res) => setTimeout(res, 14));
   }
   if (!win) return null;
 
   const nb = win.getBounds();
-  const residualX = (from.x + dx) - nb.x;
-  const residualY = (from.y + dy) - nb.y;
-  if (Math.abs(residualX) > 0.5 || Math.abs(residualY) > 0.5) {
+  const residualX = (fromX + dx) - nb.x;
+  const residualY = (fromVY + dy) - (nb.y - petLift);
+  if (Math.abs(residualX) > 0.5 || residualY > 0.5) {
     contentOffset.x += residualX;
-    contentOffset.y += residualY;
+    if (residualY > 0.5) contentOffset.y += residualY;
     applyClampOffset();
     sendOffset();
   }
+  if (residualY < -0.5) setLift(petLift - residualY);
 
   dockSide = side;
   sendViewportSafeArea();
   return side;
-});
+}
+
+/** Used by the settings test: hang the pet from the top edge right where it is. */
+async function dockToTop() {
+  if (!win || win.isDestroyed()) return null;
+  isDraggingWin = false;
+  const b = win.getBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  const ballT = b.y + ballRect().y + contentOffset.y;
+  const side = await animateDock(0, wa.y - ballT, { x: 0, y: -1 });
+  if (side && win && !win.isDestroyed()) win.webContents.send('jp:snap-done', side);
+  return side;
+}
 
 function clearCrawlMotion() {
   if (crawlState.motionActive) {
@@ -728,8 +1046,16 @@ ipcMain.on('jp:hover', (_e, hovering) => {
   isHoveringPet = Boolean(hovering);
 });
 
+function releasePendingFor(sessionId) {
+  for (const entry of [...pendingPermissions.values()]) {
+    if (!sessionId || entry.sessionId === sessionId) resolvePermission(entry.id, null, 'dismissed', { silent: true });
+  }
+}
+
 ipcMain.on('jp:dismiss-conv', (_e, id) => {
-  if (typeof id === 'string' && sessions.delete(id)) {
+  if (typeof id !== 'string') return;
+  releasePendingFor(id); // 关掉卡片 = 不在气泡里审批了，交回终端
+  if (sessions.delete(id)) {
     const status = sessionStore.buildStatusPayload();
     if (win) win.webContents.send('jp:status', status);
     syncActivePalette();
@@ -737,25 +1063,85 @@ ipcMain.on('jp:dismiss-conv', (_e, id) => {
 });
 
 ipcMain.on('jp:dismiss-all-conv', () => {
+  releasePendingFor(null);
   sessions.clear();
   const status = sessionStore.buildStatusPayload();
   if (win) win.webContents.send('jp:status', status);
   syncActivePalette();
 });
 
-ipcMain.on('jp:open-conv', (_e, id) => {
-  const s = sessions.get(id);
+// 编辑器类宿主：带上项目目录打开会直接聚焦到打开了该目录的那个窗口；终端类只激活，避免多开新窗口
+const EDITOR_BUNDLE_RE = /^(com\.microsoft\.VSCode(Insiders)?|com\.vscodium|com\.todesktop\.230313mzl4w4u92|com\.exafunction\.windsurf|com\.jetbrains\.[\w.-]+|com\.google\.android\.studio)$/;
+const BUNDLE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{1,127}$/;
+
+function focusSessionApp(s) {
   if (!s) return;
+  const bundle = typeof s.appBundleId === 'string' ? s.appBundleId : '';
+  if (process.platform === 'darwin' && BUNDLE_ID_RE.test(bundle)) {
+    const iterm = /^[\w-]+:([0-9A-Fa-f-]{36})$/.exec(s.itermSessionId || '');
+    if (bundle === 'com.googlecode.iterm2' && iterm) {
+      // iTerm2 能精确选中发起会话的那个 tab/session（首次会弹自动化授权，失败就退回普通激活）
+      const script = [
+        'tell application id "com.googlecode.iterm2"',
+        '  activate',
+        '  repeat with w in windows',
+        '    repeat with t in tabs of w',
+        '      repeat with s in sessions of t',
+        `        if unique id of s is "${iterm[1]}" then`,
+        '          tell w to select',
+        '          tell t to select',
+        '          tell s to select',
+        '          return',
+        '        end if',
+        '      end repeat',
+        '    end repeat',
+        '  end repeat',
+        'end tell'
+      ].join('\n');
+      execFile('osascript', ['-e', script], (err) => {
+        if (err) execFile('open', ['-b', bundle], () => {});
+      });
+      return;
+    }
+    const args = ['-b', bundle];
+    if (EDITOR_BUNDLE_RE.test(bundle) && s.cwd && fs.existsSync(s.cwd)) args.push(s.cwd);
+    execFile('open', args, () => {});
+    return;
+  }
   if (process.platform === 'darwin' && s.appName) {
     execFile('osascript', ['-e', `tell application "${s.appName.replace(/"/g, '')}" to activate`], () => {});
   } else if (s.cwd && fs.existsSync(s.cwd)) {
     shell.openPath(s.cwd).catch(() => {});
   }
+}
+
+ipcMain.on('jp:open-conv', (_e, id) => {
+  const s = sessions.get(id);
+  if (!s) return;
+  // 点卡片 = 去终端处理：如果它正挂着气泡审批，先放行让终端弹出原生确认
+  if (s.permission && pendingPermissions.has(s.permission.id)) {
+    resolvePermission(s.permission.id, null, 'terminal');
+  }
+  focusSessionApp(s);
+});
+
+ipcMain.on('jp:permission-decide', (e, { id, decision } = {}) => {
+  // 决定只接受来自宠物窗口的点击
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  if (typeof id !== 'string' || !pendingPermissions.has(id)) return;
+  const entry = pendingPermissions.get(id);
+  if (decision === 'allow' || decision === 'deny') {
+    resolvePermission(id, decision, 'bubble');
+  } else if (decision === 'terminal') {
+    resolvePermission(id, null, 'terminal');
+    focusSessionApp(sessions.get(entry.sessionId));
+  }
 });
 
 setInterval(() => {
   if (!win || win.isDestroyed() || !win.isVisible()) return;
-  if (!config.edgeCrawl || !dockSide || isDraggingWin || isHoveringPet) {
+  // 倒挂在顶边时不爬，改由渲染层做钟摆摇晃
+  if (!config.edgeCrawl || !dockSide || dockSide.y < 0 || isDraggingWin || isHoveringPet) {
     clearCrawlMotion();
     return;
   }
@@ -815,17 +1201,18 @@ setInterval(() => {
   };
 
   const stepPx = crawlState.dir * speed * dt;
+  const br = ballRect();
   if (isHorizEdge) {
-    const ballL = b.x + bodyRect.x + contentOffset.x;
+    const ballL = b.x + br.x + contentOffset.x;
     const minBallL = wa.x + pad;
-    const maxBallL = wa.x + wa.width - bodyRect.width - pad;
+    const maxBallL = wa.x + wa.width - br.width - pad;
     const nextBallL = ballL + stepPx;
     if (nextBallL <= minBallL) {
-      win.setPosition(Math.round(minBallL - bodyRect.x - contentOffset.x), b.y);
+      win.setPosition(Math.round(minBallL - br.x - contentOffset.x), b.y);
       crawlState.dir = 1;
       resetDwell();
     } else if (nextBallL >= maxBallL) {
-      win.setPosition(Math.round(maxBallL - bodyRect.x - contentOffset.x), b.y);
+      win.setPosition(Math.round(maxBallL - br.x - contentOffset.x), b.y);
       crawlState.dir = -1;
       resetDwell();
     } else {
@@ -833,21 +1220,23 @@ setInterval(() => {
       if (crawlState.left <= 0) resetDwell();
     }
   } else {
-    const ballT = b.y + bodyRect.y + contentOffset.y;
+    // 沿侧边爬到上方时，窗口顶不过菜单栏，靠 lift 继续往上
+    const ballT = b.y + br.y + contentOffset.y;
     const minBallT = wa.y + pad;
-    const maxBallT = screenBottom - bodyRect.height - pad;
-    const nextBallT = ballT + stepPx;
+    const maxBallT = screenBottom - br.height - pad;
+    const nextBallT = Math.min(maxBallT, Math.max(minBallT, ballT + stepPx));
+    const vy = Math.round(nextBallT - (br.y + petLift) - contentOffset.y);
+    const wy = Math.max(vy, wa.y);
+    win.setPosition(b.x, wy);
+    setLift(wy - vy);
     if (nextBallT <= minBallT) {
-      win.setPosition(b.x, Math.round(minBallT - bodyRect.y - contentOffset.y));
       crawlState.dir = 1;
       resetDwell();
     } else if (nextBallT >= maxBallT) {
-      win.setPosition(b.x, Math.round(maxBallT - bodyRect.y - contentOffset.y));
       crawlState.dir = -1;
       resetDwell();
-    } else {
-      win.setPosition(b.x, Math.round(b.y + stepPx));
-      if (crawlState.left <= 0) resetDwell();
+    } else if (crawlState.left <= 0) {
+      resetDwell();
     }
   }
 }, 33);
@@ -859,21 +1248,29 @@ ipcMain.on('jp:set-ignore', (_e, ignore) => {
 
 ipcMain.on('jp:drag-by', (_e, { dx, dy } = {}) => {
   if (!win || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+  // 先把临时位移（内容偏移 / 顶部 lift）还回去，再挪窗口：它们只在窗口被系统夹住时存在
+  const ox = consumeOffsetOnDrag(contentOffset.x, dx);
+  const oy = consumeOffsetOnDrag(contentOffset.y, dy);
+  const lf = consumeLiftOnDrag(petLift, oy.delta);
+  if (ox.offset !== contentOffset.x || oy.offset !== contentOffset.y) {
+    contentOffset = { x: ox.offset, y: oy.offset };
+    sendOffset();
+  }
+  if (lf.lift !== petLift) setLift(lf.lift);
   const b = win.getBounds();
-  const tx = Math.round(b.x + dx);
-  const ty = Math.round(b.y + dy);
-  win.setPosition(tx, ty);
+  const tx = Math.round(b.x + ox.delta);
+  const ty = Math.round(b.y + lf.dy);
+  if (tx !== b.x || ty !== b.y) win.setPosition(tx, ty);
   setTimeout(() => {
     if (!win) return;
     const a = win.getBounds();
     const rx = tx - a.x;
     const ry = ty - a.y;
-    if (Math.abs(rx) > 1 || Math.abs(ry) > 1) {
-      contentOffset.x += rx;
-      contentOffset.y += ry;
-      applyClampOffset();
-      sendOffset();
-    }
+    let changed = false;
+    if (Math.abs(rx) > 1) { contentOffset.x += rx; changed = true; }
+    if (ry < -1) setLift(petLift - ry); // 被菜单栏挡住：宠物在页面内继续上移
+    else if (ry > 1) { contentOffset.y += ry; changed = true; }
+    if (changed) { applyClampOffset(); sendOffset(); }
   }, 0);
 });
 
@@ -882,7 +1279,10 @@ ipcMain.on('jp:canvas-rect', (_e, rect) => {
 });
 
 ipcMain.on('jp:body-rect', (_e, rect) => {
-  if (rect && rect.width > 0) bodyRect = rect;
+  if (rect && rect.width > 0) {
+    bodyRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    bodyLift = Number(rect.lift) || 0;
+  }
 });
 
 // ---------- 番茄钟 / 久坐提醒 ----------
@@ -1024,6 +1424,30 @@ setInterval(() => {
   }
 }, 4000);
 
+// Agent 等你确认太久没人理：哭唧唧（同一次等待最多 3 回，间隔 60 秒）
+const PLEAD_AFTER_MS = 45 * 1000;
+const PLEAD_REPEAT_MS = 60 * 1000;
+const pleadLog = new Map(); // sessionId -> { since, count, lastAt }
+setInterval(() => {
+  if (!win || win.isDestroyed() || !win.isVisible()) return;
+  for (const id of pleadLog.keys()) {
+    if (sessions.get(id)?.state !== 'waiting') pleadLog.delete(id);
+  }
+  const now = Date.now();
+  for (const s of sessionStore.listStaleWaiting(PLEAD_AFTER_MS)) {
+    let rec = pleadLog.get(s.id);
+    if (!rec || rec.since !== s.waitingSince) {
+      rec = { since: s.waitingSince, count: 0, lastAt: 0 };
+      pleadLog.set(s.id, rec);
+    }
+    if (rec.count >= 3 || now - rec.lastAt < PLEAD_REPEAT_MS) continue;
+    rec.count += 1;
+    rec.lastAt = now;
+    sendFx({ plead: 4, sfx: 'sad' });
+    break;
+  }
+}, 5000);
+
 function applyConfig() {
   if (!win || win.isDestroyed()) return;
   const w = Math.round(WIN_W * config.scale);
@@ -1079,9 +1503,11 @@ function resetPosition() {
   const pt = screen.getCursorScreenPoint();
   const d = screen.getDisplayNearestPoint(pt);
   contentOffset = { x: 0, y: 0 };
+  setLift(0);
   sendOffset();
   dockSide = null;
-  win.setBounds(computeResetPosition({ workArea: d.workArea, bodyRect, petScale, winW: WIN_W, winH: WIN_H }));
+  const base = effectiveBodyRect(bodyRect, bodyLift, 0);
+  win.setBounds(computeResetPosition({ workArea: d.workArea, bodyRect: base, petScale, winW: WIN_W, winH: WIN_H }));
 }
 
 function createSettingsWindow(initialTab = null) {
@@ -1150,6 +1576,8 @@ function ensurePetWindowAfterImport() {
 // ---------- 管理面板 IPC ----------
 ipcMain.handle('settings:get', () => ({
   config,
+  agentPalettes: Object.fromEntries(Object.keys(AGENT_PALETTES).map((a) => [a, getAgentPalette(a, config)])),
+  defaultAgentPalettes: AGENT_PALETTES,
   bounds: win && !win.isDestroyed() ? win.getBounds() : { x: 0, y: 0, width: 0, height: 0 },
   state: sessionStore.getLastState(),
   pomodoro: getPomodoroSnapshot(),
@@ -1179,17 +1607,65 @@ ipcMain.handle('settings:test-state', (_e, state) => {
   const nextState = allowed.has(state) ? state : 'idle';
   sessionStore.setLastState(nextState);
   if (nextState === 'idle') {
+    releasePendingFor(null);
     sessions.clear();
+    syncActivePalette();
   }
   if (win && !win.isDestroyed()) win.webContents.send('jp:status', statusFor(nextState));
   return true;
 });
 
 ipcMain.handle('settings:test-multi', () => {
-  updateSessionState({ sessionId: 'demo:1', title: '调研桌宠表情渲染方案', state: 'working' });
-  updateSessionState({ sessionId: 'demo:2', title: '排查多会话气泡裁切问题', state: 'waiting' });
-  updateSessionState({ sessionId: 'demo:3', title: '重构 hooks 自动接入脚本', state: 'working' });
+  // 三个不同 Agent 同时干活：顺便演示身体混色流动
+  updateSessionState({ sessionId: 'demo:1', agent: 'Claude Code', title: '调研桌宠表情渲染方案', state: 'working', toolName: 'Grep', detail: 'setExpression' });
+  updateSessionState({ sessionId: 'demo:2', agent: 'Codex', title: '排查多会话气泡裁切问题', state: 'waiting', text: '需要你确认是否继续' });
+  updateSessionState({ sessionId: 'demo:3', agent: 'Kimi Code', title: '重构 hooks 自动接入脚本', state: 'working', toolName: 'Edit', detail: 'hooks-manager.js' });
   return true;
+});
+
+ipcMain.handle('settings:test-action', async (_e, name) => {
+  switch (name) {
+    case 'dundun':
+      sendFx({ dundun: 3 });
+      return true;
+    case 'pendulum':
+      return Boolean(await dockToTop());
+    case 'plead':
+      sendFx({ plead: 4, sfx: 'sad' });
+      return true;
+    case 'permission':
+      // 模拟一次 Claude Code 权限请求（没有真实钩子在等，点按钮只会更新气泡）
+      handlePermissionRequest({
+        sessionId: 'demo:perm',
+        agent: 'Claude Code',
+        title: '演示：在气泡里审批',
+        cwd: ROOT,
+        toolName: 'Bash',
+        detail: 'npm run build && npm test'
+      }, null);
+      return true;
+    default:
+      return false;
+  }
+});
+
+function previewPalettes(palettes, ms = 4000) {
+  if (!palettes.length) return false;
+  palettePreviewUntil = Date.now() + ms;
+  sendFx({ palette: palettes[0], mix: palettes.length >= 2 ? palettes : null, action: 'wink_jump_tilt', sfx: 'pop' });
+  setTimeout(() => {
+    if (Date.now() >= palettePreviewUntil) { palettePreviewUntil = 0; syncActivePalette(); }
+  }, ms + 50);
+  return true;
+}
+
+ipcMain.handle('settings:preview-palette', (_e, { agents } = {}) => {
+  const list = (Array.isArray(agents) ? agents : [])
+    .filter((a) => typeof a === 'string' && Object.prototype.hasOwnProperty.call(AGENT_PALETTES, a))
+    .slice(0, 4)
+    .map((a) => getAgentPalette(a, config))
+    .filter(Boolean);
+  return previewPalettes(list, list.length >= 2 ? 6000 : 3500);
 });
 
 ipcMain.handle('settings:test-dizzy', () => {

@@ -80,6 +80,36 @@ function computeViewportSafeArea({ bounds, workArea, screenBottom, contentOffset
   };
 }
 
+/**
+ * The renderer reports the ball rect together with the lift that was applied when it measured.
+ * Re-express it for another lift: lifting the pet by N px moves the ball up by N px inside the page.
+ */
+function effectiveBodyRect(rect, measuredLift = 0, lift = 0) {
+  return { ...rect, y: rect.y + (Number(measuredLift) || 0) - (Number(lift) || 0) };
+}
+
+/** Largest lift that still keeps the ball inside the page: its top edge reaches the window top. */
+function maxLiftFor(rect, measuredLift = 0) {
+  return Math.max(0, Math.floor(rect.y + (Number(measuredLift) || 0)));
+}
+
+/**
+ * Split a vertical drag step between the pet lift and the window.
+ * Moving down first gives back any lift, so the lift only exists while the window is pinned to the top.
+ */
+function consumeLiftOnDrag(lift, dy) {
+  if (!(dy > 0) || !(lift > 0)) return { lift, dy };
+  const take = Math.min(dy, lift);
+  return { lift: lift - take, dy: dy - take };
+}
+
+/** Same for the horizontal/vertical content offset: shrink it toward 0 before moving the window. */
+function consumeOffsetOnDrag(offset, delta) {
+  if (!offset || !delta || Math.sign(offset) === Math.sign(delta)) return { offset, delta };
+  const take = Math.min(Math.abs(offset), Math.abs(delta)) * Math.sign(delta);
+  return { offset: offset + take, delta: delta - take };
+}
+
 function computeResetPosition({ workArea, bodyRect, petScale = 1, winW = WIN_W, winH = WIN_H }) {
   const w = Math.round(winW * petScale);
   const h = Math.round(winH * petScale);
@@ -100,5 +130,9 @@ module.exports = {
   computeEnsureVisiblePosition,
   computeSnapTarget,
   computeViewportSafeArea,
-  computeResetPosition
+  computeResetPosition,
+  effectiveBodyRect,
+  maxLiftFor,
+  consumeLiftOnDrag,
+  consumeOffsetOnDrag
 };

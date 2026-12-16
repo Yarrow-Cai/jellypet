@@ -80,6 +80,14 @@ test('Electron smoke test: launches with mock pet, handles port conflict fallbac
     assert.equal(summary.scaledBounds.height, 525);
     assert.equal(summary.pomoActiveSessions, 1);
     assert.equal(summary.pomoAfterStopSessions, 0);
+    assert.equal(summary.permissionAllow.decision, 'allow');
+    assert.equal(summary.permissionAllow.cardText, '想运行：npm test');
+    assert.equal(summary.permissionAllow.cardInteractive, true);
+    assert.equal(summary.permissionAllow.stateAfter, 'working');
+    assert.match(summary.permissionAllow.progressAfter, /^已允许/);
+    assert.equal(summary.permissionDeny.decision, 'deny');
+    assert.match(summary.permissionDeny.progressAfter, /^已拒绝/);
+    assert.equal(summary.agentGridItems, 7);
   } finally {
     occupiedState.srv.close();
     occupiedWeb.srv.close();

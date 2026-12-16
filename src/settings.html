@@ -117,6 +117,38 @@
     max-width: 90%; text-align: center;
   }
   .toast.show { opacity: 1; }
+  .agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 12px; padding: 8px 0 10px; }
+  .agent-item { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 6px; border-radius: 8px; }
+  .agent-item:hover { background: #23262e; }
+  .jelly {
+    flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%;
+    background:
+      radial-gradient(circle at 36% 30%, rgba(255,255,255,.55) 0 9%, transparent 22%),
+      radial-gradient(circle at 50% 46%, var(--c) 0 38%, var(--e) 78%, var(--g) 100%);
+    box-shadow: 0 0 10px -2px var(--e), inset 0 -3px 6px rgba(0,0,0,.18);
+    transition: background .2s ease-out, box-shadow .2s ease-out;
+  }
+  .agent-meta { flex: 1 1 auto; min-width: 0; }
+  .agent-meta .label { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .agent-meta .hint { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .swatch { position: relative; flex: 0 0 auto; width: 26px; height: 26px; border-radius: 7px; border: 1px solid #343845; overflow: hidden; cursor: pointer; }
+  .swatch input { position: absolute; inset: -6px; width: 40px; height: 40px; border: 0; padding: 0; cursor: pointer; background: none; }
+  .icon-btn {
+    flex: 0 0 auto; width: 22px; height: 22px; display: grid; place-items: center; padding: 0;
+    background: transparent; border: 0; border-radius: 6px; color: #8a8e9b; cursor: pointer;
+  }
+  .icon-btn:hover { background: #2e323d; color: #e9eaf0; }
+  .icon-btn[hidden] { display: grid; visibility: hidden; }
+  .mix-box { display: flex; gap: 14px; align-items: center; padding: 10px 0 12px; border-top: 1px solid #24262d; }
+  .mix-box canvas { flex: 0 0 auto; width: 96px; height: 96px; }
+  .mix-side { flex: 1 1 auto; min-width: 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 7px 0 9px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px;
+    background: #262932; color: #9ea2b0; border: 1px solid #343845; font-size: 11px; cursor: pointer;
+  }
+  .chip.on { color: #fff; border-color: #5b7bff; background: #2a3354; }
+  .chip:disabled { opacity: .45; cursor: default; }
   .foot { color: #5b5f6b; font-size: 11px; text-align: center; margin-top: 12px; }
 </style>
 </head>
@@ -167,12 +199,30 @@
         </div>
       </div>
       <div class="row">
-        <div><div class="label">Agent 专属配色</div><div class="hint">不同 Agent 运行时自动变色（Claude 橙 / PI 青 / MiniMax 粉…）</div></div>
+        <div><div class="label">窗口置顶</div><div class="hint">始终浮在其他窗口之上</div></div>
+        <label class="switch"><input type="checkbox" id="alwaysOnTop" /><span class="slider"></span></label>
+      </div>
+    </div>
+
+    <div class="card" id="agentCard">
+      <h2>Agent 配色</h2>
+      <div class="row">
+        <div><div class="label">Agent 专属配色</div><div class="hint">Agent 干活时果冻换成它的颜色</div></div>
         <label class="switch"><input type="checkbox" id="agentColors" /><span class="slider"></span></label>
       </div>
       <div class="row">
-        <div><div class="label">窗口置顶</div><div class="hint">始终浮在其他窗口之上</div></div>
-        <label class="switch"><input type="checkbox" id="alwaysOnTop" /><span class="slider"></span></label>
+        <div><div class="label">多 Agent 混色流动</div><div class="hint">2–4 个 Agent 同时干活时，身体里流动着它们的颜色</div></div>
+        <label class="switch"><input type="checkbox" id="agentMix" /><span class="slider"></span></label>
+      </div>
+      <div class="agent-grid" id="agentGrid"></div>
+      <div class="mix-box">
+        <canvas id="mixCanvas" width="192" height="192" aria-label="混色预览"></canvas>
+        <div class="mix-side">
+          <div class="label">混色预览</div>
+          <div class="hint">选 2–4 个 Agent，看它们一起干活时的样子</div>
+          <div class="chips" id="mixChips"></div>
+          <button class="act sm primary" id="previewOnPet">在桌宠上预览</button>
+        </div>
       </div>
     </div>
 
@@ -185,6 +235,10 @@
       <div class="row">
         <div><div class="label">沿边自动爬行</div><div class="hint">贴边停稳后隔几秒沿屏幕边缘慢爬（悬停自动暂停）</div></div>
         <label class="switch"><input type="checkbox" id="edgeCrawl" /><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">空闲小动作</div><div class="hint">没事做时偶尔墩墩、东张西望，倒挂时荡一荡</div></div>
+        <label class="switch"><input type="checkbox" id="idleAntics" /><span class="slider"></span></label>
       </div>
       <div class="row">
         <div><div class="label">Q 弹音效与提醒音</div><div class="hint">点击、双击星星眼、头晕、任务完成/等待时播放轻音效</div></div>
@@ -257,7 +311,18 @@
         <button class="act sm" data-state="working">working</button>
         <button class="act sm" data-state="waiting">waiting</button>
         <button class="act sm" data-state="failed">failed</button>
-        <button class="act sm" id="testMulti">模拟 3 个并发会话</button>
+        <button class="act sm" id="testMulti">模拟 3 个并发会话（混色）</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>动作测试</h2>
+      <div class="hint" style="margin-bottom:8px">墩墩：落地压扁再弹起；钟摆：先吸到屏幕顶边再荡；哭唧唧：等太久、失败、被拒绝时出现</div>
+      <div class="btns" style="padding-top:4px">
+        <button class="act sm" data-action="dundun">史莱姆墩墩</button>
+        <button class="act sm" data-action="pendulum">贴顶钟摆</button>
+        <button class="act sm" data-action="plead">哭唧唧</button>
+        <button class="act sm" data-action="permission">模拟权限请求</button>
       </div>
     </div>
 
@@ -285,6 +350,26 @@
       <h2>一键接入 Agent Hooks</h2>
       <div class="hint" style="margin-bottom:6px">每次修改前都会自动在独立备份目录保留快照，配置文件损坏时拒绝覆写并支持一键回滚。</div>
       <div id="hooksList"><div class="hint" style="padding-bottom:8px">检测本机 Agent 中…</div></div>
+    </div>
+
+    <div class="card">
+      <h2>气泡审批（Claude Code）</h2>
+      <div class="row">
+        <div>
+          <div class="label">在气泡里允许 / 拒绝</div>
+          <div class="hint">Claude Code 要权限时，桌宠气泡显示具体命令和按钮；切回终端或超时就交还给终端</div>
+        </div>
+        <select id="permissionWaitSec">
+          <option value="0">关闭（只显示）</option>
+          <option value="30">等 30 秒</option>
+          <option value="60">等 60 秒</option>
+          <option value="120">等 2 分钟</option>
+          <option value="300">等 5 分钟</option>
+        </select>
+      </div>
+      <div class="btns" style="padding-top:6px">
+        <button class="act sm" data-action="permission">模拟一次权限请求</button>
+      </div>
     </div>
 
     <div class="card">

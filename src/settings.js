@@ -51,6 +51,9 @@ function render(c) {
     b.classList.toggle('on', b.dataset.skin === (c.skin || 'classic'));
   });
   $('agentColors').checked = c.agentColors !== false;
+  $('agentMix').checked = c.agentMix !== false;
+  $('idleAntics').checked = c.idleAntics !== false;
+  $('permissionWaitSec').value = String(c.permissionWaitSec ?? 60);
   $('alwaysOnTop').checked = !!c.alwaysOnTop;
   $('snap').checked = !!c.snap;
   $('edgeCrawl').checked = c.edgeCrawl !== false;
@@ -87,6 +90,7 @@ function updateBannerAndFoot(info) {
 async function refresh() {
   const info = await window.jpSettings.get();
   render(info.config);
+  renderAgentPalettes(info);
   renderPomodoro(info.pomodoro);
   updateBannerAndFoot(info);
   $('info').textContent = `窗口 ${info.bounds.x},${info.bounds.y} · ${info.bounds.width}×${info.bounds.height} · 状态 ${info.state} · 会话 ${info.activeSessions ?? 0}`;
@@ -105,6 +109,13 @@ document.querySelectorAll('#skinSeg button').forEach((b) => {
   b.addEventListener('click', () => apply({ skin: b.dataset.skin }));
 });
 $('agentColors').addEventListener('change', (e) => apply({ agentColors: e.target.checked }));
+$('agentMix').addEventListener('change', (e) => apply({ agentMix: e.target.checked }));
+$('idleAntics').addEventListener('change', (e) => apply({ idleAntics: e.target.checked }));
+$('permissionWaitSec').addEventListener('change', (e) => {
+  const sec = Number(e.target.value);
+  apply({ permissionWaitSec: sec });
+  showToast(sec > 0 ? `气泡审批：最多等 ${sec >= 60 ? sec / 60 + ' 分钟' : sec + ' 秒'}，之后交还终端` : '气泡审批已关闭，只显示请求内容');
+});
 $('alwaysOnTop').addEventListener('change', (e) => apply({ alwaysOnTop: e.target.checked }));
 $('snap').addEventListener('change', (e) => apply({ snap: e.target.checked }));
 $('edgeCrawl').addEventListener('change', (e) => apply({ edgeCrawl: e.target.checked }));
@@ -142,6 +153,18 @@ document.querySelectorAll('[data-state]').forEach((b) => {
   b.addEventListener('click', () => window.jpSettings.testState(b.dataset.state));
 });
 $('testMulti').addEventListener('click', () => window.jpSettings.testMulti());
+const ACTION_TOASTS = {
+  dundun: '墩墩墩～',
+  pendulum: '已吸到顶边，荡起来了',
+  plead: '哭唧唧…',
+  permission: '气泡里出现了一条权限请求，点按钮试试'
+};
+document.querySelectorAll('[data-action]').forEach((b) => {
+  b.addEventListener('click', async () => {
+    const ok = await window.jpSettings.testAction(b.dataset.action);
+    showToast(ok ? ACTION_TOASTS[b.dataset.action] || '已触发' : '没能触发（宠物窗口未就绪？）');
+  });
+});
 document.querySelectorAll('[data-expr]').forEach((b) => {
   b.addEventListener('click', () => window.jpSettings.testExpr(b.dataset.expr));
 });
@@ -149,6 +172,245 @@ document.querySelectorAll('[data-expr]').forEach((b) => {
 $('reset').addEventListener('click', async () => { await window.jpSettings.reset(); refresh(); });
 $('hide').addEventListener('click', () => window.jpSettings.hide());
 $('quit').addEventListener('click', () => window.jpSettings.quit());
+
+// ---------- Agent 配色 ----------
+const DEFAULT_MIX = ['Claude Code', 'Codex', 'Kimi Code'];
+let agentInfo = { palettes: {}, defaults: {}, custom: {} };
+let mixSelection = [...DEFAULT_MIX];
+let agentGridKey = '';
+
+const hex6 = (n) => '#' + (Number(n) >>> 0).toString(16).padStart(6, '0').slice(-6);
+const rgbOf = (n) => [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+
+function paletteVars(el, p) {
+  el.style.setProperty('--c', hex6(p.center));
+  el.style.setProperty('--e', hex6(p.edge));
+  el.style.setProperty('--g', hex6(p.glow));
+}
+
+const RESET_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>';
+
+let colorApplyTimer = null;
+function onColorInput(agent, value) {
+  // 拖动取色器时先本地更新小果冻，停手 250ms 再保存
+  const item = document.querySelector(`.agent-item[data-agent="${CSS.escape(agent)}"]`);
+  if (item) {
+    const n = parseInt(value.slice(1), 16);
+    item.querySelector('.jelly').style.setProperty('--c', value);
+    item.querySelector('.agent-meta .hint').textContent = value;
+    item.querySelector('.icon-btn').hidden = false;
+    agentInfo.palettes[agent] = { ...(agentInfo.palettes[agent] || {}), center: n };
+  }
+  clearTimeout(colorApplyTimer);
+  colorApplyTimer = setTimeout(() => apply({ agentPalettes: { [agent]: value } }), 250);
+}
+
+function buildAgentGrid() {
+  const grid = $('agentGrid');
+  grid.textContent = '';
+  for (const agent of Object.keys(agentInfo.defaults)) {
+    const item = document.createElement('div');
+    item.className = 'agent-item';
+    item.dataset.agent = agent;
+
+    const ball = document.createElement('span');
+    ball.className = 'jelly';
+
+    const meta = document.createElement('div');
+    meta.className = 'agent-meta';
+    const name = document.createElement('div');
+    name.className = 'label';
+    name.textContent = agent;
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    meta.append(name, hint);
+
+    const swatch = document.createElement('label');
+    swatch.className = 'swatch';
+    swatch.title = `修改 ${agent} 的颜色`;
+    const input = document.createElement('input');
+    input.type = 'color';
+    input.setAttribute('aria-label', `${agent} 主色`);
+    input.addEventListener('input', () => onColorInput(agent, input.value));
+    input.addEventListener('change', async () => {
+      clearTimeout(colorApplyTimer);
+      await apply({ agentPalettes: { [agent]: input.value } });
+      window.jpSettings.previewPalette([agent]);
+    });
+    swatch.appendChild(input);
+
+    const reset = document.createElement('button');
+    reset.className = 'icon-btn';
+    reset.title = '恢复默认颜色';
+    reset.setAttribute('aria-label', `恢复 ${agent} 默认颜色`);
+    reset.innerHTML = RESET_SVG;
+    reset.addEventListener('click', async () => {
+      await apply({ agentPalettes: { [agent]: null } });
+      window.jpSettings.previewPalette([agent]);
+      showToast(`${agent} 已恢复默认颜色`);
+    });
+
+    item.append(ball, meta, swatch, reset);
+    grid.appendChild(item);
+  }
+}
+
+function updateAgentGrid() {
+  for (const item of document.querySelectorAll('.agent-item')) {
+    const agent = item.dataset.agent;
+    const p = agentInfo.palettes[agent] || agentInfo.defaults[agent];
+    if (!p) continue;
+    const custom = Boolean(agentInfo.custom[agent]);
+    paletteVars(item.querySelector('.jelly'), p);
+    item.querySelector('.agent-meta .hint').textContent = hex6(p.center);
+    const input = item.querySelector('input[type=color]');
+    if (document.activeElement !== input) input.value = hex6(p.center);
+    item.querySelector('.icon-btn').hidden = !custom;
+  }
+}
+
+function renderMixChips() {
+  const box = $('mixChips');
+  box.textContent = '';
+  for (const agent of Object.keys(agentInfo.defaults)) {
+    const p = agentInfo.palettes[agent] || agentInfo.defaults[agent];
+    const on = mixSelection.includes(agent);
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip' + (on ? ' on' : '');
+    chip.disabled = !on && mixSelection.length >= 4;
+    chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = hex6(p.center);
+    chip.append(dot, document.createTextNode(agent));
+    chip.addEventListener('click', () => {
+      mixSelection = on ? mixSelection.filter((a) => a !== agent) : [...mixSelection, agent].slice(0, 4);
+      renderMixChips();
+    });
+    box.appendChild(chip);
+  }
+  $('previewOnPet').disabled = mixSelection.length === 0;
+  $('previewOnPet').textContent = mixSelection.length >= 2 ? '在桌宠上预览混色' : '在桌宠上预览';
+}
+
+function renderAgentPalettes(info) {
+  if (!info || !info.defaultAgentPalettes) return;
+  agentInfo = {
+    palettes: info.agentPalettes || {},
+    defaults: info.defaultAgentPalettes,
+    custom: info.config?.agentPalettes || {}
+  };
+  const key = Object.keys(agentInfo.defaults).join('|');
+  if (key !== agentGridKey) {
+    agentGridKey = key;
+    buildAgentGrid();
+  }
+  updateAgentGrid();
+  const chipsKey = JSON.stringify([mixSelection, agentInfo.palettes]);
+  if ($('mixChips').dataset.key !== chipsKey) {
+    $('mixChips').dataset.key = chipsKey;
+    renderMixChips();
+  }
+}
+
+$('previewOnPet').addEventListener('click', async () => {
+  const ok = await window.jpSettings.previewPalette(mixSelection);
+  showToast(ok ? (mixSelection.length >= 2 ? '桌宠正在预览混色（6 秒）' : '桌宠正在预览配色') : '预览失败');
+});
+
+// 混色预览：和桌宠着色器同一套公式（物体空间涡旋 + 环形带高斯过渡），用 2D 画布逐像素算
+const mixCanvas = $('mixCanvas');
+const mixCtx = mixCanvas.getContext('2d');
+const MIX_N = 96;
+const mixImage = mixCtx.createImageData(MIX_N, MIX_N);
+const mixBuffer = document.createElement('canvas');
+mixBuffer.width = MIX_N;
+mixBuffer.height = MIX_N;
+const mixBufferCtx = mixBuffer.getContext('2d');
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let mixVisible = true;
+
+function drawMix(timeSec) {
+  const list = (mixSelection.length ? mixSelection : DEFAULT_MIX)
+    .map((a) => agentInfo.palettes[a] || agentInfo.defaults[a])
+    .filter(Boolean)
+    .map((p) => ({ c: rgbOf(p.center), e: rgbOf(p.edge), g: rgbOf(p.glow) }));
+  const data = mixImage.data;
+  data.fill(0);
+  if (!list.length) return;
+  const n = list.length;
+  const t = timeSec * 0.42;
+  const spin = timeSec * 0.3;
+  const cs = Math.cos(spin);
+  const sn = Math.sin(spin);
+  const R = MIX_N / 2 - 1;
+  for (let py = 0; py < MIX_N; py++) {
+    for (let px = 0; px < MIX_N; px++) {
+      const x = (px + 0.5 - MIX_N / 2) / R;
+      const y = -(py + 0.5 - MIX_N / 2) / R;
+      const rr = x * x + y * y;
+      if (rr > 1) continue;
+      const z = Math.sqrt(1 - rr);
+      // 球体绕 y 轴自转（对应 vLocalPos 跟着 core 转）
+      const qx = x * cs + z * sn;
+      const qz = -x * sn + z * cs;
+      const qy = y;
+      let C = [0, 0, 0];
+      let E = [0, 0, 0];
+      let G = [0, 0, 0];
+      if (n === 1) {
+        C = list[0].c; E = list[0].e; G = list[0].g;
+      } else {
+        const sw = Math.atan2(qz, qx) + 1.25 * Math.sin(qy * 2.6 + t) + 0.55 * Math.sin((qx - qz) * 3.4 - t * 1.3);
+        let u = (sw * 0.15915494 + t * 0.06) % 1;
+        if (u < 0) u += 1;
+        let ws = 0;
+        for (let k = 0; k < n; k++) {
+          let d = Math.abs(u - (k + 0.5) / n);
+          d = Math.min(d, 1 - d);
+          const w = Math.exp(-Math.pow(d * n * 2.2, 2));
+          ws += w;
+          for (let i = 0; i < 3; i++) {
+            C[i] += list[k].c[i] * w;
+            E[i] += list[k].e[i] * w;
+            G[i] += list[k].g[i] * w;
+          }
+        }
+        for (let i = 0; i < 3; i++) { C[i] /= ws; E[i] /= ws; G[i] /= ws; }
+      }
+      // 桌宠里还有光照和透明度，这里压低边缘发光，颜色才和实物接近
+      const fresnel = 1 - z;
+      const falloff = Math.min(1, Math.pow(rr, 0.75) * 0.85);
+      const glow = Math.pow(fresnel, 2.2) * 0.55;
+      const spec = Math.max(0, 1 - Math.hypot(x + 0.34, y - 0.42) / 0.14) * 0.45;
+      const o = (py * MIX_N + px) * 4;
+      for (let i = 0; i < 3; i++) {
+        const base = C[i] + (E[i] - C[i]) * falloff;
+        data[o + i] = Math.min(255, base + G[i] * glow + 255 * spec);
+      }
+      // 边缘一像素抗锯齿
+      data[o + 3] = Math.round(255 * Math.min(1, (1 - Math.sqrt(rr)) * R));
+    }
+  }
+  mixBufferCtx.putImageData(mixImage, 0, 0);
+  mixCtx.clearRect(0, 0, mixCanvas.width, mixCanvas.height);
+  mixCtx.imageSmoothingEnabled = true;
+  mixCtx.drawImage(mixBuffer, 0, 0, mixCanvas.width, mixCanvas.height);
+}
+
+let mixLast = 0;
+function mixLoop(now) {
+  requestAnimationFrame(mixLoop);
+  if (!mixVisible || document.hidden || !agentGridKey) return;
+  if (now - mixLast < (reduceMotion ? 1000 : 33)) return; // ~30fps 足够；减少动态时只画静帧
+  mixLast = now;
+  drawMix(reduceMotion ? 0 : now / 1000);
+}
+requestAnimationFrame(mixLoop);
+new IntersectionObserver((entries) => {
+  mixVisible = entries.some((e) => e.isIntersecting);
+}).observe(mixCanvas);
 
 // ---------- Agent Hooks 管理 ----------
 function makeBadge(cls, text) {
@@ -192,6 +454,8 @@ function renderHooks(data) {
         left.appendChild(makeBadge('warn', `部分接入 ${agent.installedEvents.length}/${agent.totalEvents}`));
       } else if (agent.stalePath) {
         left.appendChild(makeBadge('warn', '路径需更新'));
+      } else if (agent.outdated) {
+        left.appendChild(makeBadge('warn', '需更新 · 支持气泡审批'));
       } else {
         left.appendChild(makeBadge('ok', '已接入'));
       }

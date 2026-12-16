@@ -25,6 +25,7 @@ function createHooksManager(options = {}) {
   const CLAUDE_EVENTS = [
     'UserPromptSubmit',
     'PreToolUse',
+    'PostToolUse',
     'PermissionRequest',
     'Notification',
     'PostToolUseFailure',
@@ -32,7 +33,26 @@ function createHooksManager(options = {}) {
     'Stop',
     'SessionEnd'
   ];
-  const CLAUDE_MATCHER_EVENTS = new Set(['PreToolUse', 'PermissionRequest', 'PostToolUseFailure']);
+  const CLAUDE_MATCHER_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PermissionRequest', 'PostToolUseFailure']);
+  // PermissionRequest 走阻塞式气泡审批：桌宠最多持有 300s，钩子本身留足余量
+  const CLAUDE_PERMISSION_TIMEOUT = 340;
+  const CLAUDE_PERMISSION_STATUS = 'JellyPet：可在桌宠气泡里允许/拒绝（切回终端即可在这里处理）';
+
+  function claudeHookEntry(ev) {
+    if (ev === 'PermissionRequest') {
+      return {
+        type: 'command',
+        command: `"${HOOK_SCRIPT}" permission "Claude Code"`,
+        timeout: CLAUDE_PERMISSION_TIMEOUT,
+        statusMessage: CLAUDE_PERMISSION_STATUS
+      };
+    }
+    return { type: 'command', command: `"${HOOK_SCRIPT}" "" "Claude Code"`, timeout: 5 };
+  }
+
+  function isPermissionBridgeCommand(cmd) {
+    return typeof cmd === 'string' && /"\s+permission\s+"/.test(cmd);
+  }
 
   const HERMES_DIR = path.join(HOME, '.hermes');
   const HERMES_HOOK_DIR = path.join(HERMES_DIR, 'hooks', 'jellypet');
@@ -264,6 +284,7 @@ function createHooksManager(options = {}) {
     const hooks = data && typeof data.hooks === 'object' ? data.hooks : {};
     const installedEvents = [];
     let stalePath = false;
+    let outdated = false;
 
     for (const ev of CLAUDE_EVENTS) {
       const list = Array.isArray(hooks[ev]) ? hooks[ev] : [];
@@ -273,6 +294,8 @@ function createHooksManager(options = {}) {
         if (matched.length > 0) {
           installedEvents.push(ev);
           if (matched.some((h) => !isCurrentScriptCommand(h?.command))) stalePath = true;
+          // 旧版只把 PermissionRequest 当状态上报，升级后才能在气泡里审批
+          if (ev === 'PermissionRequest' && !matched.some((h) => isPermissionBridgeCommand(h?.command))) outdated = true;
           break;
         }
       }
@@ -288,13 +311,15 @@ function createHooksManager(options = {}) {
       installed,
       partial,
       stalePath: installed && stalePath,
-      needsRepair: installed && (partial || stalePath),
+      outdated: installed && outdated,
+      needsRepair: installed && (partial || stalePath || outdated),
       configError: parsed.error,
       installedEvents,
       totalEvents: CLAUDE_EVENTS.length,
       configPath: CLAUDE_SETTINGS,
       latestBackup,
-      hint: '写入 ~/.claude/settings.json（保留原有 hooks）'
+      supportsApproval: true,
+      hint: '写入 ~/.claude/settings.json（保留原有 hooks；支持在气泡里允许/拒绝）'
     };
   }
 
@@ -311,13 +336,12 @@ function createHooksManager(options = {}) {
     }
 
     const beforeStatus = getClaudeStatus();
-    const cmd = `"${HOOK_SCRIPT}" "" "Claude Code"`;
     for (const ev of CLAUDE_EVENTS) {
       const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : [];
       const cleaned = stripJellyPetFromGroups(list);
       cleaned.push({
         ...(CLAUDE_MATCHER_EVENTS.has(ev) ? { matcher: '*' } : {}),
-        hooks: [{ type: 'command', command: cmd, timeout: 5 }]
+        hooks: [claudeHookEntry(ev)]
       });
       data.hooks[ev] = cleaned;
     }

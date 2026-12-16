@@ -1,9 +1,11 @@
-const { SKINS, AGENT_PALETTES } = require('./config');
+const { SKINS, getAgentPalette } = require('./config');
 
 const COMPLETED_KEEP_MS = 18000;
 const REMINDER_KEEP_MS = 35000;
 const SESSION_ACTIVE_TTL_MS = 10 * 60 * 1000;
 const POMODORO_SESSION_ID = 'pomodoro:active';
+const LONG_TASK_MS = 60 * 1000;
+const MAX_MIX_COLORS = 4;
 
 const POMODORO_PALETTES = Object.freeze({
   PomodoroFocus: { center: 0xff5a45, edge: 0xff9478, glow: 0xffd6cf },
@@ -30,8 +32,11 @@ function toConversation(s) {
     id: s.id,
     title: s.title,
     turnId: s.turnId,
+    ...(s.agent ? { agent: s.agent } : {}),
     ...(s.progressText ? { progressText: s.progressText } : {}),
-    ...(s.text ? { text: s.text } : {})
+    ...(s.text ? { text: s.text } : {}),
+    // 宿主扩展字段：原版气泡忽略，widget-shim 用它画审批按钮
+    ...(s.permission ? { permission: { ...s.permission } } : {})
   };
   const textPart = s.text ? { kind: 'text', text: s.text } : { kind: 'text' };
   switch (s.state) {
@@ -48,18 +53,45 @@ function toConversation(s) {
   }
 }
 
+function isBusy(s) {
+  return s.state === 'working' || s.state === 'waiting';
+}
+
 function resolvePaletteForState(activeList, config) {
   if (config?.agentColors && Array.isArray(activeList) && activeList.length > 0) {
     const running =
-      activeList.find((s) => !s.isPomodoro && (s.state === 'working' || s.state === 'waiting')) ||
-      activeList.find((s) => s.state === 'working' || s.state === 'waiting') ||
+      activeList.find((s) => !s.isPomodoro && isBusy(s)) ||
+      activeList.find(isBusy) ||
       activeList[0];
     if (running && running.agent) {
-      if (AGENT_PALETTES[running.agent]) return AGENT_PALETTES[running.agent];
+      const agentPalette = getAgentPalette(running.agent, config);
+      if (agentPalette) return agentPalette;
       if (POMODORO_PALETTES[running.agent]) return POMODORO_PALETTES[running.agent];
     }
   }
   return SKINS[config?.skin] || SKINS.classic;
+}
+
+/**
+ * Palettes to blend when several different agents are busy at once (2–4 entries), else null.
+ * Order follows when each agent's session started, so colors don't reshuffle on every event.
+ */
+function resolveMixForState(activeList, config) {
+  if (!config?.agentColors || config.agentMix === false || !Array.isArray(activeList)) return null;
+  const busy = activeList
+    .filter((s) => isBusy(s) && !s.isPomodoro && !s.isReminder && s.agent)
+    .sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+  const seen = new Set();
+  const palettes = [];
+  for (const s of busy) {
+    if (seen.has(s.agent)) continue;
+    const pal = getAgentPalette(s.agent, config);
+    if (!pal) continue;
+    seen.add(s.agent);
+    palettes.push({ agent: s.agent, ...pal });
+    if (palettes.length >= MAX_MIX_COLORS) break;
+  }
+  return palettes.length >= 2 ? palettes : null;
 }
 
 function statusFor(state, now = Date.now()) {
@@ -136,17 +168,22 @@ function createSessionStore({ nowFn = () => Date.now() } = {}) {
     let triggerFx = null;
 
     if (state === 'idle') {
-      if (prev && (prev.state === 'working' || prev.state === 'waiting') && !payload.silent) {
+      if (prev && isBusy(prev) && !payload.silent) {
         const elapsed = now - (prev.startedAt || prev.updatedAt || now);
         sessions.set(id, {
           ...prev,
           state: 'completed',
           progressText: '',
           text: formatElapsedText(elapsed),
+          permission: null,
+          waitingSince: 0,
           completedAt: now,
           updatedAt: now
         });
-        if (elapsed >= 3000) {
+        if (elapsed >= LONG_TASK_MS) {
+          // 长任务收工：墩墩三连 + 星星眼
+          triggerFx = { dundun: 3, expression: 'starry', durationMs: 2400, sfx: 'done' };
+        } else if (elapsed >= 3000) {
           triggerFx = { action: 'wink_jump_tilt', sfx: 'done' };
         }
       } else {
@@ -170,15 +207,25 @@ function createSessionStore({ nowFn = () => Date.now() } = {}) {
       const progressText = typeof payload.progressText === 'string' && payload.progressText.trim()
         ? payload.progressText.trim().slice(0, 80)
         : '';
-      const text = typeof payload.text === 'string' && payload.text.trim()
-        ? payload.text.trim().slice(0, 80)
+      let text = typeof payload.text === 'string' && payload.text.trim()
+        ? payload.text.trim().slice(0, 120)
         : '';
-      const agent = (typeof payload.agent === 'string' && payload.agent.trim()) || prev?.agent || '';
-      const cwd = (typeof payload.cwd === 'string' && payload.cwd.trim()) || prev?.cwd || '';
-      const appName = (typeof payload.appName === 'string' && payload.appName.trim()) || prev?.appName || '';
+      const pick = (key) => (typeof payload[key] === 'string' && payload[key].trim()) || prev?.[key] || '';
+      const agent = pick('agent');
       const wasWaiting = prev && prev.state === 'waiting';
       const wasFailed = prev && prev.state === 'failed';
-      const startedAt = (prev && (prev.state === 'working' || prev.state === 'waiting')) ? prev.startedAt : now;
+      const startedAt = (prev && isBusy(prev)) ? prev.startedAt : now;
+
+      // 审批卡片的详情比之后到来的 Notification 文案更具体：等待期间保留它
+      let permission = null;
+      if (state === 'waiting') {
+        if (payload.permission && typeof payload.permission === 'object') {
+          permission = payload.permission;
+        } else if (prev?.permission) {
+          permission = prev.permission;
+          text = prev.text || text;
+        }
+      }
 
       sessions.set(id, {
         id,
@@ -188,8 +235,13 @@ function createSessionStore({ nowFn = () => Date.now() } = {}) {
         state,
         progressText,
         text,
-        cwd,
-        appName,
+        cwd: pick('cwd'),
+        appName: pick('appName'),
+        appBundleId: pick('appBundleId'),
+        termProgram: pick('termProgram'),
+        itermSessionId: pick('itermSessionId'),
+        permission,
+        waitingSince: state === 'waiting' ? (wasWaiting && prev.waitingSince ? prev.waitingSince : now) : 0,
         startedAt,
         updatedAt: now,
         completedAt: null,
@@ -199,7 +251,8 @@ function createSessionStore({ nowFn = () => Date.now() } = {}) {
       if (state === 'waiting' && !wasWaiting) {
         triggerFx = { action: 'wink_jump_tilt', sfx: 'waiting' };
       } else if (state === 'failed' && !wasFailed) {
-        triggerFx = { action: 'wobble', sfx: 'waiting' };
+        // 任务失败：哭唧唧
+        triggerFx = { plead: 3.2, sfx: 'sad' };
       }
     }
 
@@ -265,11 +318,30 @@ function createSessionStore({ nowFn = () => Date.now() } = {}) {
     return [...sessions.values()].filter((s) => s.state !== 'idle');
   }
 
+  /** Attach or clear the pending-approval card data on a session without touching its state. */
+  function setPermission(id, permission) {
+    const s = sessions.get(id);
+    if (!s) return null;
+    s.permission = permission || null;
+    s.updatedAt = nowFn();
+    return buildStatusPayload();
+  }
+
+  /** Sessions that have sat in `waiting` longer than `ms` (reminders excluded). */
+  function listStaleWaiting(ms) {
+    const now = nowFn();
+    return [...sessions.values()].filter(
+      (s) => s.state === 'waiting' && !s.isReminder && s.waitingSince && now - s.waitingSince >= ms
+    );
+  }
+
   return {
     sessions,
     pruneSessions,
     buildStatusPayload,
     updateSessionState,
+    setPermission,
+    listStaleWaiting,
     pushReminder,
     startPomodoroSession,
     updatePomodoroCountdown,
@@ -286,10 +358,12 @@ module.exports = {
   SESSION_ACTIVE_TTL_MS,
   POMODORO_SESSION_ID,
   POMODORO_PALETTES,
+  LONG_TASK_MS,
   formatElapsedText,
   formatCountdownText,
   toConversation,
   resolvePaletteForState,
+  resolveMixForState,
   statusFor,
   createSessionStore
 };

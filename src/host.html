@@ -14,12 +14,15 @@
     const frame = document.getElementById('pet');
 
     // 点击穿透：透明区不挡桌面，只有宠物热区接管鼠标
+    // 所有热区都是 iframe 坐标；宿主自己的鼠标坐标要先减去内容偏移再比较
     let regions = [];
+    let extraRegions = []; // widget-shim 直接上报的气泡矩形（含审批按钮），不依赖原版的上报时机
     let bodyRect = null;
     let lastPointer = null;
     let ignoring = null;
     let lastPointerAt = Date.now();
     let offset = { x: 0, y: 0 };
+    let lift = 0;
     let passthroughEnabled = true;
 
     function inRect(p, r, pad = 0) {
@@ -30,8 +33,20 @@
       // 宠物本体：用运行时给的真实 bounds，不再拍脑袋画圆
       if (bodyRect && inRect(p, bodyRect, 8)) return true;
       // 任务气泡 / 收起按钮等热区
-      return regions.some((r) => inRect(p, r, 2));
+      return regions.some((r) => inRect(p, r, 2)) || extraRegions.some((r) => inRect(p, r, 2));
     }
+
+    // 顶边吸附：窗口被菜单栏挡住后，用原版 anchor 协议把宠物在页面里往上抬
+    function postLift() {
+      const h = Math.max(1, frame.clientHeight || innerHeight);
+      post({ type: 'daimon-pet:anchor', xRatio: 0.5, bottomRatio: Math.max(0, (h - lift) / h) });
+    }
+    window.jp.onLift((v) => {
+      lift = Math.max(0, Number(v) || 0);
+      postLift();
+    });
+    window.addEventListener('resize', () => { if (lift > 0) postLift(); });
+    window.jp.onSnapDone((side) => post({ type: 'jellypet:snap-done', side }));
 
     function updateHitTest(p) {
       if (!p) return;
@@ -44,7 +59,7 @@
     }
 
     window.addEventListener('mousemove', (e) => {
-      lastPointer = { x: e.clientX, y: e.clientY };
+      lastPointer = { x: e.clientX - offset.x, y: e.clientY - offset.y };
       lastPointerAt = Date.now();
       updateHitTest(lastPointer);
     });
@@ -88,7 +103,8 @@
       const cy = pt.y - bounds.y - offset.y;
       const inside = !!(bodyRect && cx >= bodyRect.x - 6 && cy >= bodyRect.y - 6 &&
         cx <= bodyRect.x + bodyRect.width + 6 && cy <= bodyRect.y + bodyRect.height + 6);
-      const hoveringAny = inside || regions.some((r) => inRect({ x: cx, y: cy }, r, 6));
+      const hoveringAny = inside || regions.some((r) => inRect({ x: cx, y: cy }, r, 6)) ||
+        extraRegions.some((r) => inRect({ x: cx, y: cy }, r, 6));
       if (hoveringAny !== lastHoverSent) {
         lastHoverSent = hoveringAny;
         window.jp.setHover(hoveringAny);
@@ -215,6 +231,21 @@
           post({ type: 'daimon-pet:pointer-presence', inside: true });
           post({ type: 'daimon-pet:display-scale', scale: 1 });
           post({ type: 'jellypet:snap-done', side });
+        } else {
+          post({ type: 'jellypet:dropped' }); // 没贴边：落地墩一下
+        }
+        return;
+      }
+
+      if (d.type === 'jellypet:extra-regions') {
+        extraRegions = Array.isArray(d.regions) ? d.regions.filter((r) => r && r.width > 0 && r.height > 0) : [];
+        updateHitTest(lastPointer);
+        return;
+      }
+
+      if (d.type === 'jellypet:perm-decide') {
+        if (typeof d.id === 'string' && ['allow', 'deny', 'terminal'].includes(d.decision)) {
+          window.jp.decidePermission(d.id, d.decision);
         }
         return;
       }
@@ -230,7 +261,7 @@
       if (d.type === 'jellypet:body') {
         if (window.__JP_DEBUG && !window.__jpBodyLogged) { window.__jpBodyLogged = true; console.log('[host] body=' + JSON.stringify(d.rect)); }
         bodyRect = d.rect || null;
-        if (bodyRect) window.jp.bodyRect(bodyRect);
+        if (bodyRect) window.jp.bodyRect({ ...bodyRect, lift: Number(d.lift) || 0 });
         if (d.canvas) window.jp.canvasRect(d.canvas);
         if (bodyRect) {
           // 球体在窗口内的位置变化后，热区随之更新
