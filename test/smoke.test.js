@@ -87,7 +87,15 @@ test('Electron smoke test: launches with mock pet, handles port conflict fallbac
     assert.match(summary.permissionAllow.progressAfter, /^已允许/);
     assert.equal(summary.permissionDeny.decision, 'deny');
     assert.match(summary.permissionDeny.progressAfter, /^已拒绝/);
-    assert.equal(summary.agentGridItems, 7);
+    assert.equal(summary.agentGridItems, 11);
+    // 关掉「显示任务气泡」：宠物页隐藏气泡，审批立刻交还终端（不干等）；再打开就恢复
+    assert.equal(summary.bubblesOff.configShowBubbles, false);
+    assert.equal(summary.bubblesOff.petHidden, true);
+    assert.equal(summary.bubblesOff.permissionDecision, null);
+    assert.equal(summary.bubblesOff.permissionReason, 'display-only');
+    assert.ok(summary.bubblesOff.permissionMs < 2000, `permission should return at once, took ${summary.bubblesOff.permissionMs}ms`);
+    assert.equal(summary.bubblesOff.restored.configShowBubbles, true);
+    assert.equal(summary.bubblesOff.restored.petHidden, false);
   } finally {
     occupiedState.srv.close();
     occupiedWeb.srv.close();

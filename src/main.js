@@ -27,6 +27,7 @@ const {
 const {
   resolvePaletteForState,
   resolveMixForState,
+  summarizeAgentState,
   statusFor,
   createSessionStore
 } = require('./core/sessions');
@@ -202,6 +203,7 @@ function sendFx(fx) {
 let palettePreviewUntil = 0;
 
 function syncActivePalette() {
+  syncTrayIcon(summarizeAgentState(sessionStore.getActiveSessions()));
   if (Date.now() < palettePreviewUntil) return; // 管理面板正在预览配色
   const list = sessionStore.getActiveSessions();
   sendFx({
@@ -342,7 +344,8 @@ function handlePermissionRequest(body, res) {
   const toolName = typeof body.toolName === 'string' ? body.toolName.slice(0, 80) : '';
   const detail = typeof body.detail === 'string' ? body.detail.slice(0, 200) : '';
   const waitSec = Number(config.permissionWaitSec) || 0;
-  const interactive = waitSec > 0 && !TERMINAL_ONLY_TOOLS.has(toolName);
+  // 气泡被关掉时没法点「允许 / 拒绝」：直接交还终端，别让钩子干等
+  const interactive = waitSec > 0 && config.showBubbles !== false && !TERMINAL_ONLY_TOOLS.has(toolName);
   const id = `perm-${Date.now().toString(36)}-${++permissionSeq}`;
   const meta = {
     id,
@@ -782,6 +785,12 @@ function createWindow() {
         checked: win.isAlwaysOnTop(),
         click: (item) => win && win.setAlwaysOnTop(item.checked, 'screen-saver')
       },
+      {
+        label: '显示气泡',
+        type: 'checkbox',
+        checked: config.showBubbles !== false,
+        click: (item) => setShowBubbles(item.checked)
+      },
       { type: 'separator' },
       { label: '退出 JellyPet', role: 'quit' }
     ]).popup({ window: win });
@@ -806,6 +815,8 @@ function createDevApi() {
     wait,
     win: () => win,
     settingsWin: () => settingsWin,
+    tray: () => tray,
+    trayState: () => trayState,
     openSettings: (tab) => createSettingsWindow(tab || null),
     updateSessionState,
     handlePermissionRequest,
@@ -901,6 +912,29 @@ async function runSmokeTest(outPath) {
   const scaledBounds = win.getBounds();
   const agentGridItems = await settingsWin.webContents.executeJavaScript("document.querySelectorAll('#agentGrid .agent-item').length");
 
+  // 关掉「显示任务气泡」：宠物页隐藏气泡、气泡审批直接交还终端；再打开就恢复
+  const petBubblesHidden = () => win.webContents.executeJavaScript(
+    "document.getElementById('pet').contentDocument.documentElement.classList.contains('jp-bubbles-off')"
+  );
+  await settingsWin.webContents.executeJavaScript("document.getElementById('showBubbles').click()");
+  await new Promise((r) => setTimeout(r, 400));
+  const bubblesOff = { configShowBubbles: config.showBubbles, petHidden: await petBubblesHidden() };
+  const offStartedAt = Date.now();
+  const offRes = await httpJsonRequest('POST', `http://127.0.0.1:${actualStatePort}/permission`, {
+    sessionId: 'smoke:perm-off',
+    agent: 'Claude Code',
+    title: 'Smoke Permission',
+    toolName: 'Bash',
+    detail: 'npm test'
+  });
+  bubblesOff.permissionDecision = offRes.decision ?? null;
+  bubblesOff.permissionReason = offRes.reason;
+  bubblesOff.permissionMs = Date.now() - offStartedAt;
+  updateSessionState({ sessionId: 'smoke:perm-off', state: 'idle', silent: true });
+  await settingsWin.webContents.executeJavaScript("document.getElementById('showBubbles').click()");
+  await new Promise((r) => setTimeout(r, 400));
+  bubblesOff.restored = { configShowBubbles: config.showBubbles, petHidden: await petBubblesHidden() };
+
   await settingsWin.webContents.executeJavaScript("document.querySelector('[data-pomo=\"25\"]').click()");
   await new Promise((r) => setTimeout(r, 300));
   const pomoActiveSessions = sessions.size;
@@ -924,6 +958,7 @@ async function runSmokeTest(outPath) {
     pomoBubbleText,
     permissionAllow,
     permissionDeny,
+    bubblesOff,
     agentGridItems,
     settingsLoaded: Boolean(settingsWin && !settingsWin.isDestroyed())
   };
@@ -1703,6 +1738,10 @@ function applyConfig() {
   win.setAlwaysOnTop(Boolean(config.alwaysOnTop), 'screen-saver');
   win.webContents.send('jp:scale', config.scale);
   win.webContents.send('jp:passthrough', Boolean(config.passthrough));
+  const showBubbles = config.showBubbles !== false;
+  sendFx({ showBubbles });
+  // 刚把气泡关掉：已经挂在气泡里的审批点不了了，交还给终端
+  if (!showBubbles) releasePendingFor(null);
   syncActivePalette();
   resetSedentaryTimer();
   try { app.setLoginItemSettings({ openAtLogin: Boolean(config.autoLaunch) }); } catch (e) {}
@@ -1786,21 +1825,63 @@ function createSettingsWindow(initialTab = null) {
   settingsWin.on('closed', () => { settingsWin = null; });
 }
 
-function createTray() {
-  const icon = nativeImage.createFromPath(path.join(ROOT, 'assets', 'trayTemplate.png'));
-  icon.setTemplateImage(true);
-  tray = new Tray(icon);
-  tray.setToolTip('JellyPet 果冻');
-  const build = () => Menu.buildFromTemplate([
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
     { label: '管理面板…', click: () => createSettingsWindow() },
     { label: '素材与诊断…', click: () => createSettingsWindow('assets') },
     { type: 'separator' },
+    { label: '显示气泡', type: 'checkbox', checked: config.showBubbles !== false, click: (item) => setShowBubbles(item.checked) },
     { label: '重置位置', click: () => resetPosition() },
     { label: '显示 / 隐藏', click: () => { if (win) win.isVisible() ? win.hide() : win.show(); } },
     { type: 'separator' },
     { label: '退出 JellyPet', click: () => { app.isQuitting = true; app.quit(); } }
   ]);
-  tray.setContextMenu(build());
+}
+
+// 配置从别处改了（管理面板 / 右键菜单）之后，菜单里的勾选状态要跟着变
+function refreshTrayMenu() {
+  if (tray && !tray.isDestroyed()) tray.setContextMenu(buildTrayMenu());
+}
+
+function setShowBubbles(on) {
+  config = sanitizeConfig({ showBubbles: Boolean(on) }, config);
+  saveConfig();
+  if (win && !win.isDestroyed()) applyConfig();
+  refreshTrayMenu();
+}
+
+// 菜单栏图标跟着 Agent 的整体状态换脸：窗口被隐藏或拖到别处时，也能在菜单栏看到有没有 Agent 在干活 / 等你
+const TRAY_STATES = {
+  idle: { file: 'trayTemplate.png', tip: 'JellyPet 果冻' },
+  working: { file: 'trayWorkingTemplate.png', tip: 'JellyPet · Agent 干活中' },
+  waiting: { file: 'trayWaitingTemplate.png', tip: 'JellyPet · 有 Agent 在等你确认' },
+  failed: { file: 'trayFailedTemplate.png', tip: 'JellyPet · 有 Agent 任务出错了' }
+};
+const trayIcons = new Map();
+let trayState = 'idle';
+
+function trayIcon(state) {
+  if (!trayIcons.has(state)) {
+    const icon = nativeImage.createFromPath(path.join(ROOT, 'assets', TRAY_STATES[state].file));
+    icon.setTemplateImage(true);
+    trayIcons.set(state, icon);
+  }
+  return trayIcons.get(state);
+}
+
+function syncTrayIcon(state) {
+  const next = TRAY_STATES[state] ? state : 'idle';
+  if (next === trayState) return;
+  trayState = next;
+  if (!tray || tray.isDestroyed()) return;
+  tray.setImage(trayIcon(next));
+  tray.setToolTip(TRAY_STATES[next].tip);
+}
+
+function createTray() {
+  tray = new Tray(trayIcon(trayState));
+  tray.setToolTip(TRAY_STATES[trayState].tip);
+  refreshTrayMenu();
   tray.on('click', () => createSettingsWindow());
 }
 
@@ -1842,6 +1923,7 @@ ipcMain.handle('settings:apply', (_e, patch = {}) => {
   config = sanitizeConfig(patch, config);
   saveConfig();
   if (win && !win.isDestroyed()) applyConfig();
+  refreshTrayMenu();
   return config;
 });
 
@@ -1854,6 +1936,7 @@ ipcMain.handle('settings:test-state', (_e, state) => {
     sessions.clear();
     syncActivePalette();
   }
+  syncTrayIcon(nextState); // 状态测试没有真实会话，菜单栏图标也跟着演示一下
   if (win && !win.isDestroyed()) win.webContents.send('jp:status', statusFor(nextState));
   return true;
 });
@@ -2035,6 +2118,10 @@ if (gotInstanceLock) {
     buildMenu();
     await startWebServer();
     await startStateServer();
+    // 源码运行时 Dock 里默认是 Electron 的图标；打包后用的是 build/icon.icns
+    if (process.platform === 'darwin' && !app.isPackaged && app.dock) {
+      try { app.dock.setIcon(nativeImage.createFromPath(path.join(ROOT, 'build', 'icon.png'))); } catch {}
+    }
     createTray();
 
     if (petContext.report.ready || process.argv.includes('--capture') || process.argv.includes('--smoke-test')) {

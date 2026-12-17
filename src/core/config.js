@@ -12,6 +12,7 @@ const DEFAULT_CONFIG = Object.freeze({
   agentColors: true,     // 不同 Agent 干活时自动切换果冻颜色
   agentMix: true,        // 多个 Agent 同时干活时身体混色流动
   agentPalettes: {},     // 用户自定义 Agent 主色 { 'Claude Code': '#e8733a' }
+  showBubbles: true,     // 显示任务气泡（Agent 进度 / 等确认 / 完成、番茄钟、久坐提醒）；关掉后宠物仍有表情、颜色和声音反馈
   permissionWaitSec: 60, // 气泡审批等待秒数（0=只展示不拦截）
   idleAntics: true,      // 空闲时偶尔东张西望 / 倒挂时晃一晃
   autoHop: true,         // 自动蹦跳移动：平地蹲跳、跳上墙、贴墙跳、跳下来
@@ -42,7 +43,11 @@ const AGENT_PALETTES = Object.freeze({
   'MiniMax Code': { center: 0xe64596, edge: 0xff80bf, glow: 0xffd1e8 },
   'Antigravity':  { center: 0x6c4cff, edge: 0xa28aff, glow: 0xded4ff },
   'Hermes':       { center: 0x22a866, edge: 0x62d99b, glow: 0xc8f5dc },
-  'Codex':        { center: 0x2f86eb, edge: 0x6eb5ff, glow: 0xd0e7ff }
+  'Codex':        { center: 0x2f86eb, edge: 0x6eb5ff, glow: 0xd0e7ff },
+  'CodeBuddy Code': { center: 0xb04df0, edge: 0xd091f8, glow: 0xeedbfa },
+  'Qoder':        { center: 0xb2d12a, edge: 0xcce364, glow: 0xe9f1c6 },
+  'Trae':         { center: 0x38d640, edge: 0x75e67a, glow: 0xc6f0c8 },
+  'Amp':          { center: 0xf5b01c, edge: 0xfccb62, glow: 0xf9e6be }
 });
 
 const BOOLEAN_KEYS = new Set([
@@ -52,6 +57,7 @@ const BOOLEAN_KEYS = new Set([
   'autoLaunch',
   'agentColors',
   'agentMix',
+  'showBubbles',
   'idleAntics',
   'autoHop',
   'edgeCrawl',

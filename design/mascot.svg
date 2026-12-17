@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- JellyPet 吉祥物「果冻」：原创矢量图，透明底，512×512。App 图标、README 插图都从它派生。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="body" cx="0.36" cy="0.28" r="0.9">
+      <stop offset="0" stop-color="#b4e6ff"/>
+      <stop offset="0.34" stop-color="#63b8ff"/>
+      <stop offset="0.7" stop-color="#2f88ff"/>
+      <stop offset="1" stop-color="#1b5fe6"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.75"/>
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.35"/>
+    </linearGradient>
+    <radialGradient id="belly" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#d8f2ff" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#d8f2ff" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="clipBody">
+      <path d="M96 328 C96 190 170 92 256 92 C342 92 416 190 416 328 C416 386 378 414 326 414 L186 414 C134 414 96 386 96 328 Z"/>
+    </clipPath>
+    <filter id="soft" x="-30%" y="-80%" width="160%" height="260%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+  </defs>
+
+  <!-- 地面投影 -->
+  <ellipse cx="256" cy="424" rx="146" ry="21" fill="#173f99" opacity="0.28" filter="url(#soft)"/>
+
+  <!-- 身体 -->
+  <path d="M96 328 C96 190 170 92 256 92 C342 92 416 190 416 328 C416 386 378 414 326 414 L186 414 C134 414 96 386 96 328 Z" fill="url(#body)"/>
+  <g clip-path="url(#clipBody)">
+    <!-- 果冻通透的底部光 -->
+    <ellipse cx="256" cy="402" rx="150" ry="46" fill="url(#belly)"/>
+  </g>
+  <path d="M96 328 C96 190 170 92 256 92 C342 92 416 190 416 328 C416 386 378 414 326 414 L186 414 C134 414 96 386 96 328 Z" fill="none" stroke="url(#rim)" stroke-width="6"/>
+
+  <!-- 高光：一大一小，Q 弹的质感 -->
+  <path d="M150 190 C158 150 192 118 236 108 C214 128 198 156 192 196 C176 204 156 202 150 190 Z" fill="#ffffff" opacity="0.88"/>
+  <ellipse cx="142" cy="236" rx="9" ry="13" fill="#ffffff" opacity="0.8" transform="rotate(-12 142 236)"/>
+
+  <!-- 腮红 -->
+  <ellipse cx="164" cy="312" rx="23" ry="13" fill="#ff93bb" opacity="0.9"/>
+  <ellipse cx="348" cy="312" rx="23" ry="13" fill="#ff93bb" opacity="0.9"/>
+
+  <!-- 眼睛（文档插图会按状态替换这一组） -->
+  <g id="mascot-eyes">
+  <ellipse cx="204" cy="268" rx="21" ry="31" fill="#10265c"/>
+  <ellipse cx="308" cy="268" rx="21" ry="31" fill="#10265c"/>
+  <circle cx="211" cy="254" r="9" fill="#ffffff"/>
+  <circle cx="315" cy="254" r="9" fill="#ffffff"/>
+  <circle cx="198" cy="284" r="4.5" fill="#ffffff" opacity="0.9"/>
+  <circle cx="302" cy="284" r="4.5" fill="#ffffff" opacity="0.9"/>
+  </g>
+
+  <!-- 嘴：张开的小笑脸（同上） -->
+  <g id="mascot-mouth">
+  <path d="M240 298 Q256 328 272 298 Z" fill="#10265c" stroke="#10265c" stroke-width="6" stroke-linejoin="round"/>
+  <ellipse cx="256" cy="312" rx="8" ry="5" fill="#ff7fae"/>
+  </g>
+
+  <!-- 星星 -->
+  <path d="M410 104 L418 128 L442 136 L418 144 L410 168 L402 144 L378 136 L402 128 Z" fill="#ffd45e"/>
+  <path d="M104 132 L109 147 L124 152 L109 157 L104 172 L99 157 L84 152 L99 147 Z" fill="#ff9fc4"/>
+  <!-- 晃动的小弧线：Q 弹感 -->
+  <path d="M72 248 Q58 288 74 330" fill="none" stroke="#8fd0ff" stroke-width="8" stroke-linecap="round" opacity="0.9"/>
+  <path d="M440 248 Q454 288 438 330" fill="none" stroke="#8fd0ff" stroke-width="8" stroke-linecap="round" opacity="0.9"/>
+</svg>

@@ -202,6 +202,13 @@
         <div><div class="label">窗口置顶</div><div class="hint">始终浮在其他窗口之上</div></div>
         <label class="switch"><input type="checkbox" id="alwaysOnTop" /><span class="slider"></span></label>
       </div>
+      <div class="row">
+        <div>
+          <div class="label">显示任务气泡</div>
+          <div class="hint">关掉后不再弹出气泡（含番茄钟与久坐提醒），宠物仍用表情、颜色和声音反馈；气泡审批会直接交还给终端</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="showBubbles" /><span class="slider"></span></label>
+      </div>
     </div>
 
     <div class="card" id="agentCard">
@@ -364,7 +371,7 @@
       <div class="row">
         <div>
           <div class="label">在气泡里允许 / 拒绝</div>
-          <div class="hint">Claude Code 要权限时，桌宠气泡显示具体命令和按钮；切回终端或超时就交还给终端</div>
+          <div class="hint">Claude Code 要权限时，桌宠气泡显示具体命令和按钮；切回终端或超时就交还给终端（需开启「显示任务气泡」）</div>
         </div>
         <select id="permissionWaitSec">
           <option value="0">关闭（只显示）</option>

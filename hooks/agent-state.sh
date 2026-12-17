@@ -2,7 +2,7 @@
 # JellyPet 状态钩子：把 agent 事件转成多会话状态
 # 用法：agent-state.sh [working|waiting|failed|idle] [agentName]
 #       agent-state.sh permission [agentName]   ← Claude Code PermissionRequest：在桌宠气泡里允许/拒绝
-# 或从 stdin 读 Claude Code / Codex / MiniMax / Antigravity 的 hook JSON
+# 或从 stdin 读 Claude Code / Codex / MiniMax / Antigravity / CodeBuddy / Qoder / Trae 的 hook JSON
 #
 # Python 自己读 stdin（不经 argv，避免大段 Write 内容撑爆参数长度），也自己发 HTTP。
 # 任何异常都静默退出 0：桌宠没开 / 端口不通时，Agent 照常走原流程。
@@ -43,10 +43,10 @@ def tool_detail(name, inp):
     if not name:
         return ""
     base = lambda p: os.path.basename(str(p or "").rstrip("/\\")) or str(p or "")
-    if name == "Bash":
+    if name in ("Bash", "RunCommand"):  # RunCommand：Trae 的终端工具
         return short(inp.get("command"), 120)
     if name in ("Edit", "MultiEdit", "Write", "Read", "NotebookEdit", "NotebookRead"):
-        return base(inp.get("file_path") or inp.get("notebook_path"))
+        return base(inp.get("file_path") or inp.get("notebook_path") or inp.get("path"))
     if name in ("Glob", "Grep"):
         return short(inp.get("pattern"), 60)
     if name == "LS":
@@ -73,8 +73,10 @@ if not state and arg_mode != "permission":
         state = "working"
     elif hook in ("Notification", "PermissionRequest", "Elicitation"):
         # idle_prompt / auth_* / *_complete 之类不是“等你确认”，不打扰
+        # ask_user_question / document_review / browser_interaction 是 Trae 的“等你操作”通知
         if hook == "Notification" and notif_type and notif_type not in (
-            "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"
+            "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input",
+            "ask_user_question", "document_review", "browser_interaction"
         ):
             sys.exit(0)
         state = "waiting"

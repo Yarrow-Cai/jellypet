@@ -62,6 +62,20 @@ test('getAgentPalette prefers the custom color, then the built-in palette', () =
   assert.equal(getAgentPalette('Unknown Agent', cfg), null);
 });
 
+test('every agent the hooks manager can label has a valid, distinct built-in palette', () => {
+  // hooks-manager 传给钩子脚本的 Agent 名，必须在配色表里（否则气泡里干活时没有专属颜色）
+  for (const agent of ['Claude Code', 'Kimi Code', 'PI', 'MiniMax Code', 'Antigravity', 'Hermes', 'Codex', 'CodeBuddy Code', 'Qoder', 'Trae', 'Amp']) {
+    const p = AGENT_PALETTES[agent];
+    assert.ok(p, `${agent} should have a palette`);
+    for (const key of ['center', 'edge', 'glow']) {
+      assert.ok(Number.isInteger(p[key]) && p[key] >= 0 && p[key] <= 0xffffff, `${agent}.${key}`);
+    }
+  }
+  const centers = Object.values(AGENT_PALETTES).map((p) => p.center);
+  assert.equal(new Set(centers).size, centers.length, 'no two agents share a main color');
+  assert.equal(getAgentPalette('Trae', DEFAULT_CONFIG).center, 0x38d640);
+});
+
 test('sanitizeConfig merges agentPalettes, deletes with null and drops unknown agents', () => {
   let cfg = sanitizeConfig({ agentPalettes: { Codex: '#FF0000', 'Not An Agent': '#00ff00', PI: 'nope' } });
   assert.deepEqual(cfg.agentPalettes, { Codex: '#ff0000' });
@@ -78,6 +92,18 @@ test('autoHop is on by default and can be switched off', () => {
   assert.equal(DEFAULT_CONFIG.autoHop, true);
   assert.equal(sanitizeConfig({ autoHop: false }).autoHop, false);
   assert.equal(sanitizeConfig({ autoHop: 'nope' }).autoHop, true);
+});
+
+test('showBubbles is on by default, can be switched off and survives invalid patches', () => {
+  assert.equal(DEFAULT_CONFIG.showBubbles, true);
+  assert.equal(sanitizeConfig({}).showBubbles, true);
+  const off = sanitizeConfig({ showBubbles: false });
+  assert.equal(off.showBubbles, false);
+  // 只认布尔值：乱写的值保持原样，其它字段不受影响
+  assert.equal(sanitizeConfig({ showBubbles: 'nope' }, off).showBubbles, false);
+  assert.equal(sanitizeConfig({ showBubbles: 0 }).showBubbles, true);
+  assert.equal(sanitizeConfig({ scale: 1.5 }, off).showBubbles, false);
+  assert.equal(sanitizeConfig({ showBubbles: true }, off).showBubbles, true);
 });
 
 test('sanitizeConfig validates permissionWaitSec, agentMix and idleAntics', () => {
@@ -239,6 +265,7 @@ test('dragging down gives back the lift before moving the window', () => {
 
 test('tool categories drive the working micro-animations', () => {
   assert.equal(toolCategory('Bash'), 'shell');
+  assert.equal(toolCategory('RunCommand'), 'shell'); // Trae 的终端工具
   assert.equal(toolCategory('MultiEdit'), 'edit');
   assert.equal(toolCategory('Grep'), 'read');
   assert.equal(toolCategory('WebFetch'), 'web');
@@ -251,6 +278,8 @@ test('tool categories drive the working micro-animations', () => {
 test('describeTool writes progress and approval text', () => {
   assert.equal(describeTool('Bash', 'npm test'), '运行 npm test');
   assert.equal(describeTool('Bash', 'npm test', 'ask'), '想运行：npm test');
+  assert.equal(describeTool('RunCommand', 'npm test'), '运行 npm test');
+  assert.equal(describeTool('RunCommand', 'npm test', 'ask'), '想运行：npm test');
   assert.equal(describeTool('Edit', 'src/main.js', 'ask'), '想编辑：src/main.js');
   assert.equal(describeTool('Read', ''), '读取');
   assert.equal(describeTool('CustomTool', 'x', 'ask'), '想使用 CustomTool：x');
@@ -273,6 +302,8 @@ test('isDangerous flags destructive shell commands only', () => {
     assert.equal(isDangerous('Bash', cmd), false, cmd);
   }
   assert.equal(isDangerous('Write', 'rm -rf /'), false);
+  assert.equal(isDangerous('RunCommand', 'rm -rf build'), true);
+  assert.equal(isDangerous('RunCommand', 'npm test'), false);
 });
 
 test('shouldReleasePending releases on the same tool finishing or on turn boundaries', () => {

@@ -94,6 +94,21 @@ function resolveMixForState(activeList, config) {
   return palettes.length >= 2 ? palettes : null;
 }
 
+/**
+ * 所有 Agent 会话里最该引起注意的状态（等确认 > 失败 > 干活 > 待机），菜单栏图标用它换脸。
+ * 番茄钟和久坐提醒不是 Agent，不参与。
+ */
+function summarizeAgentState(list) {
+  let overall = 'idle';
+  for (const s of list || []) {
+    if (!s || s.isPomodoro || s.isReminder) continue;
+    if (s.state === 'waiting') return 'waiting';
+    if (s.state === 'failed') overall = 'failed';
+    else if (s.state === 'working' && overall === 'idle') overall = 'working';
+  }
+  return overall;
+}
+
 function statusFor(state, now = Date.now()) {
   const base = { id: 'jellypet', title: '测试任务', turnId: String(now) };
   switch (state) {
@@ -368,6 +383,7 @@ module.exports = {
   toConversation,
   resolvePaletteForState,
   resolveMixForState,
+  summarizeAgentState,
   statusFor,
   createSessionStore
 };

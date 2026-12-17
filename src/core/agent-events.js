@@ -7,8 +7,12 @@ const TERMINAL_ONLY_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
 const RELEASE_ON_SAME_TOOL = new Set(['PostToolUse', 'PostToolUseFailure']);
 const RELEASE_ALWAYS = new Set(['UserPromptSubmit', 'Stop', 'StopFailure', 'SessionEnd']);
 
+// 终端命令工具：Claude Code 系叫 Bash，Trae 叫 RunCommand
+const SHELL_TOOLS = new Set(['Bash', 'RunCommand']);
+
 const TOOL_VERBS = {
   Bash: '运行',
+  RunCommand: '运行',
   Edit: '编辑',
   MultiEdit: '编辑',
   Write: '写入',
@@ -42,6 +46,7 @@ function mcpLabel(name) {
 function toolCategory(toolName) {
   switch (toolName) {
     case 'Bash':
+    case 'RunCommand':
       return 'shell';
     case 'Edit':
     case 'MultiEdit':
@@ -103,7 +108,7 @@ const DANGER_PATTERNS = [
 
 /** Commands where a stray click on the pet would hurt: the bubble asks twice. */
 function isDangerous(toolName, detail) {
-  if (toolName !== 'Bash' || typeof detail !== 'string') return false;
+  if (!SHELL_TOOLS.has(toolName) || typeof detail !== 'string') return false;
   return DANGER_PATTERNS.some((re) => re.test(detail));
 }
 

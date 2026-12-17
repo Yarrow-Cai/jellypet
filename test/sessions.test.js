@@ -8,6 +8,7 @@ const {
   formatElapsedText,
   formatCountdownText,
   resolvePaletteForState,
+  summarizeAgentState,
   createSessionStore
 } = require('../src/core/sessions');
 
@@ -117,4 +118,28 @@ test('pomodoro session tracks countdown, yields priority/palette to coding agent
   const stopped = store.stopPomodoroSession();
   assert.equal(stopped.conversations.length, 1);
   assert.equal(store.sessions.has(POMODORO_SESSION_ID), false);
+});
+
+test('summarizeAgentState picks the state that most needs attention and ignores pomodoro / reminders', () => {
+  const working = { state: 'working' };
+  const waiting = { state: 'waiting' };
+  const failed = { state: 'failed' };
+  assert.equal(summarizeAgentState([]), 'idle');
+  assert.equal(summarizeAgentState(undefined), 'idle');
+  assert.equal(summarizeAgentState([{ state: 'completed' }]), 'idle');
+  assert.equal(summarizeAgentState([working]), 'working');
+  assert.equal(summarizeAgentState([working, failed]), 'failed');
+  assert.equal(summarizeAgentState([failed, working, waiting]), 'waiting');
+  // 番茄钟在「干活」、久坐提醒在「等待」，但它们不是 Agent，菜单栏图标不该为它们换脸
+  assert.equal(summarizeAgentState([{ state: 'working', isPomodoro: true }]), 'idle');
+  assert.equal(summarizeAgentState([{ state: 'waiting', isReminder: true }, working]), 'working');
+
+  // 和真实的会话仓库配合：收工后回到待机
+  const store = createSessionStore();
+  store.updateSessionState({ sessionId: 'a', agent: 'Codex', state: 'working' });
+  assert.equal(summarizeAgentState(store.getActiveSessions()), 'working');
+  store.updateSessionState({ sessionId: 'a', agent: 'Codex', state: 'waiting', text: '要确认' });
+  assert.equal(summarizeAgentState(store.getActiveSessions()), 'waiting');
+  store.updateSessionState({ sessionId: 'a', agent: 'Codex', state: 'idle' });
+  assert.equal(summarizeAgentState(store.getActiveSessions()), 'idle');
 });

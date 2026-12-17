@@ -52,6 +52,7 @@ function render(c) {
   });
   $('agentColors').checked = c.agentColors !== false;
   $('agentMix').checked = c.agentMix !== false;
+  $('showBubbles').checked = c.showBubbles !== false;
   $('idleAntics').checked = c.idleAntics !== false;
   $('permissionWaitSec').value = String(c.permissionWaitSec ?? 60);
   $('alwaysOnTop').checked = !!c.alwaysOnTop;
@@ -111,6 +112,7 @@ document.querySelectorAll('#skinSeg button').forEach((b) => {
 });
 $('agentColors').addEventListener('change', (e) => apply({ agentColors: e.target.checked }));
 $('agentMix').addEventListener('change', (e) => apply({ agentMix: e.target.checked }));
+$('showBubbles').addEventListener('change', (e) => apply({ showBubbles: e.target.checked }));
 $('idleAntics').addEventListener('change', (e) => apply({ idleAntics: e.target.checked }));
 $('permissionWaitSec').addEventListener('change', (e) => {
   const sec = Number(e.target.value);

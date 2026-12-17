@@ -1,18 +1,27 @@
-// Agent Hooks 管理模块：支持 Claude Code / Hermes / Kimi Code / PI / Antigravity / MiniMax Code / Codex
+// Agent Hooks 管理模块：支持 Claude Code / Hermes / Kimi Code / PI / Antigravity / MiniMax Code / Codex /
+// CodeBuddy Code / Qoder CLI / Trae CLI / Trae IDE / Amp
 // 提供严格配置解析、修改前独立备份、操作摘要与一键回滚/修复。
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const MARKER = 'hooks/agent-state.sh';
+// Amp 插件模板（hooks/jellypet-amp-plugin.ts）的首行标记：只认带标记的文件，绝不动用户自己写的同名插件
+const AMP_PLUGIN_MARKER = '@jellypet-managed-amp-plugin';
+const AMP_PORT_RE = /(const DEFAULT_PORT = )\d+( \/\/ @jellypet-port)/;
 
-function resolveDefaultHookScriptPath() {
-  const raw = path.join(__dirname, '..', 'hooks', 'agent-state.sh');
+// 随包资源：打包后 hooks/ 被解包到 app.asar.unpacked，优先用解包路径
+function resolveBundledHookAsset(name) {
+  const raw = path.join(__dirname, '..', 'hooks', name);
   const unpacked = raw.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
   if (unpacked !== raw && fs.existsSync(unpacked)) {
     return unpacked;
   }
   return raw;
+}
+
+function resolveDefaultHookScriptPath() {
+  return resolveBundledHookAsset('agent-state.sh');
 }
 
 function createHooksManager(options = {}) {
@@ -94,6 +103,23 @@ function createHooksManager(options = {}) {
   const CODEX_DIR = path.join(HOME, '.codex');
   const CODEX_HOOKS = path.join(CODEX_DIR, 'hooks.json');
   const CODEX_EVENTS = ['UserPromptSubmit', 'PreToolUse', 'Stop'];
+
+  const CODEBUDDY_DIR = path.join(HOME, '.codebuddy');
+  const CODEBUDDY_SETTINGS = path.join(CODEBUDDY_DIR, 'settings.json');
+
+  const QODER_DIR = path.join(HOME, '.qoder');
+  const QODER_SETTINGS = path.join(QODER_DIR, 'settings.json');
+
+  // Trae CLI 2.0（traecli）读 ~/.trae/cli/hooks.json；Trae IDE 读 ~/.trae/hooks.json（官方文档），两个是不同的文件
+  const TRAE_DIR = path.join(HOME, '.trae');
+  const TRAE_CLI_DIR = path.join(TRAE_DIR, 'cli');
+  const TRAE_CLI_HOOKS = path.join(TRAE_CLI_DIR, 'hooks.json');
+  const TRAE_IDE_HOOKS = path.join(TRAE_DIR, 'hooks.json');
+
+  const AMP_DIR = path.join(HOME, '.config', 'amp');
+  const AMP_PLUGIN_FILE = path.join(AMP_DIR, 'plugins', 'jellypet-status.ts');
+  const AMP_PLUGIN_TEMPLATE = options.ampPluginTemplatePath || resolveBundledHookAsset('jellypet-amp-plugin.ts');
+  const AMP_EVENTS = ['agent.start', 'tool.call', 'tool.result', 'agent.end'];
 
   function isJellyPetCommand(cmd) {
     return typeof cmd === 'string' && (cmd.includes(HOOK_SCRIPT) || cmd.includes(MARKER));
@@ -1083,6 +1109,282 @@ export default function (pi: any) {
     };
   }
 
+  // ---------- 通用：Claude 风格的 JSON 钩子配置 ----------
+  // CodeBuddy Code / Qoder CLI / Trae CLI / Trae IDE 的配置都是
+  //   { hooks: { <Event>: [{ matcher?, hooks: [{ type: 'command', command, timeout }] }] } }
+  // 只是文件、事件集合和根字段不同，所以共用一份 status / install / uninstall。
+  // 不写 matcher（= 匹配全部工具）：各家对 "*" 的语义不一，省略是文档里一致的「全部」。
+  function createJsonHooksAgent({ id, name, agentLabel, file, detect, events, rootDefaults = {}, hint }) {
+
+    // 配置文件可能是软链接（dotfiles 管理）：写到真实文件，别把链接替换成普通文件
+    function writeTarget() {
+      try { return fs.realpathSync(file); } catch { return file; }
+    }
+
+    // 保留原文件权限（settings.json 里常有密钥，原本可能是 0600）
+    function currentMode(target) {
+      try { return fs.statSync(target).mode & 0o777; } catch { return undefined; }
+    }
+
+    function stripAll(hooks) {
+      for (const ev of Object.keys(hooks)) {
+        if (!Array.isArray(hooks[ev])) continue;
+        const cleaned = stripJellyPetFromGroups(hooks[ev]);
+        if (cleaned.length > 0) hooks[ev] = cleaned;
+        else delete hooks[ev];
+      }
+    }
+
+    function getStatus() {
+      const parsed = readJsonStrict(file);
+      const hooks = parsed.data && parsed.data.hooks && typeof parsed.data.hooks === 'object' ? parsed.data.hooks : {};
+      const installedEvents = [];
+      let stalePath = false;
+      for (const ev of events) {
+        const list = Array.isArray(hooks[ev]) ? hooks[ev] : [];
+        for (const group of list) {
+          if (!Array.isArray(group?.hooks)) continue;
+          const matched = group.hooks.filter((h) => isJellyPetCommand(h?.command));
+          if (matched.length > 0) {
+            installedEvents.push(ev);
+            if (matched.some((h) => !isCurrentScriptCommand(h?.command))) stalePath = true;
+            break;
+          }
+        }
+      }
+      const installed = installedEvents.length > 0;
+      const partial = installed && installedEvents.length < events.length;
+      return {
+        id,
+        name,
+        detected: detect(),
+        installed,
+        partial,
+        stalePath: installed && stalePath,
+        needsRepair: installed && (partial || stalePath),
+        configError: parsed.error,
+        installedEvents,
+        totalEvents: events.length,
+        configPath: file,
+        latestBackup: getLatestBackupInfo(id),
+        hint
+      };
+    }
+
+    function install() {
+      ensureScriptExecutable();
+      const parsed = readJsonStrict(file);
+      if (parsed.error) throw new Error(parsed.error);
+      const before = getStatus();
+      const existing = parsed.data ? structuredClone(parsed.data) : {};
+      if (existing.hooks !== undefined && (!existing.hooks || typeof existing.hooks !== 'object' || Array.isArray(existing.hooks))) {
+        throw new Error(`${path.basename(file)} 中 hooks 字段不是对象，已中止修改`);
+      }
+      // 缺的根字段（如 Trae 的 version）放在最前面，和官方示例的字段顺序一致
+      const missingDefaults = Object.fromEntries(Object.entries(rootDefaults).filter(([key]) => existing[key] === undefined));
+      const data = { ...missingDefaults, ...existing };
+      data.hooks = data.hooks || {};
+
+      // 先清掉本应用写过的全部条目（含旧版本多写的事件），再按当前事件集写回；用户自己的钩子原样保留
+      stripAll(data.hooks);
+      const command = `"${HOOK_SCRIPT}" "" "${agentLabel}"`;
+      for (const event of events) {
+        const list = Array.isArray(data.hooks[event]) ? data.hooks[event] : [];
+        list.push({ hooks: [{ type: 'command', command, timeout: 5 }] });
+        data.hooks[event] = list;
+      }
+
+      const target = writeTarget();
+      const mode = currentMode(target);
+      const { backupPath } = withBackupAndRollback(id, [target], 'install', () => {
+        writeJsonAtomic(target, data, mode);
+      });
+      return {
+        status: getStatus(),
+        summary: {
+          action: 'install',
+          agentId: id,
+          backupPath,
+          addedEvents: events.filter((e) => !before.installedEvents.includes(e)),
+          removedEvents: [],
+          configPath: file
+        }
+      };
+    }
+
+    function uninstall() {
+      const parsed = readJsonStrict(file);
+      if (parsed.error) throw new Error(parsed.error);
+      const before = getStatus();
+      const hooksIsObject = parsed.data && parsed.data.hooks && typeof parsed.data.hooks === 'object' && !Array.isArray(parsed.data.hooks);
+      if (!parsed.exists || !hooksIsObject) {
+        return {
+          status: before,
+          summary: { action: 'uninstall', agentId: id, backupPath: null, addedEvents: [], removedEvents: [], configPath: file }
+        };
+      }
+      const data = structuredClone(parsed.data);
+      stripAll(data.hooks);
+      const target = writeTarget();
+      const mode = currentMode(target);
+      const { backupPath } = withBackupAndRollback(id, [target], 'uninstall', () => {
+        writeJsonAtomic(target, data, mode);
+      });
+      return {
+        status: getStatus(),
+        summary: {
+          action: 'uninstall',
+          agentId: id,
+          backupPath,
+          addedEvents: [],
+          removedEvents: before.installedEvents,
+          configPath: file
+        }
+      };
+    }
+
+    return { id, getStatus, install, uninstall };
+  }
+
+  // 8. CodeBuddy Code（腾讯）：Claude Code 兼容的 hooks，配置在 ~/.codebuddy/settings.json
+  //    PermissionRequest 只上报「等你确认」，不接管审批：无头模式下它不触发，气泡审批没法验证，先不做。
+  const CLAUDE_COMPATIBLE_EVENTS = [
+    'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Notification',
+    'PostToolUseFailure', 'StopFailure', 'Stop', 'SessionEnd'
+  ];
+
+  // 新增一个同类 Agent：在这里加一条 createJsonHooksAgent({...}) 即可，状态 / 开关 / 列表自动带上
+  const jsonHookAgents = [
+    createJsonHooksAgent({
+      id: 'codebuddy',
+      name: 'CodeBuddy Code',
+      agentLabel: 'CodeBuddy Code',
+      file: CODEBUDDY_SETTINGS,
+      detect: () => fs.existsSync(CODEBUDDY_DIR),
+      events: CLAUDE_COMPATIBLE_EVENTS,
+      hint: '写入 ~/.codebuddy/settings.json（保留原有 hooks）'
+    }),
+
+    // 9. Qoder CLI（阿里）：同样是 Claude Code 风格的 hooks，配置在 ~/.qoder/settings.json
+    createJsonHooksAgent({
+      id: 'qoder',
+      name: 'Qoder CLI',
+      agentLabel: 'Qoder',
+      file: QODER_SETTINGS,
+      detect: () => fs.existsSync(QODER_DIR),
+      events: CLAUDE_COMPATIBLE_EVENTS,
+      hint: '写入 ~/.qoder/settings.json（保留原有 hooks）'
+    }),
+
+    // 10. Trae CLI 2.0（traecli）：Codex 系的 hooks.json，事件与 Codex 一致；启动时需要用户信任钩子才会执行
+    createJsonHooksAgent({
+      id: 'trae',
+      name: 'Trae CLI',
+      agentLabel: 'Trae',
+      file: TRAE_CLI_HOOKS,
+      detect: () => fs.existsSync(TRAE_CLI_DIR) || fs.existsSync(path.join(TRAE_DIR, 'traecli.toml')),
+      events: ['UserPromptSubmit', 'PreToolUse', 'Stop'],
+      hint: '写入 ~/.trae/cli/hooks.json；接入后首次启动 traecli 需在提示里信任钩子（/hooks 可查看）'
+    }),
+
+    // 11. Trae IDE：官方 hooks.json（version: 1），Notification 里带「等你确认」的通知
+    createJsonHooksAgent({
+      id: 'trae-ide',
+      name: 'Trae IDE',
+      agentLabel: 'Trae',
+      file: TRAE_IDE_HOOKS,
+      detect: () => fs.existsSync(TRAE_DIR),
+      events: ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification', 'Stop'],
+      rootDefaults: { version: 1 },
+      hint: '写入 ~/.trae/hooks.json；没生效时到 TRAE 设置 › Hooks 确认已启用（沙箱模式可能连不上桌宠，可改“本地自动运行”）'
+    })
+  ];
+  const jsonHookAgentById = new Map(jsonHookAgents.map((agent) => [agent.id, agent]));
+
+  // ---------- 12. Amp ----------
+  // Amp 没有 shell 钩子，只有 TypeScript 插件（Bun 执行）：把 hooks/jellypet-amp-plugin.ts 装到 ~/.config/amp/plugins/。
+  function isManagedAmpPlugin() {
+    try {
+      return fs.readFileSync(AMP_PLUGIN_FILE, 'utf8').includes(AMP_PLUGIN_MARKER);
+    } catch {
+      return false;
+    }
+  }
+
+  function renderAmpPlugin(port) {
+    const tpl = fs.readFileSync(AMP_PLUGIN_TEMPLATE, 'utf8');
+    if (!tpl.includes(AMP_PLUGIN_MARKER) || !AMP_PORT_RE.test(tpl)) {
+      throw new Error('Amp 插件模板已损坏（缺少标记或端口占位），已中止');
+    }
+    const p = Number.isInteger(port) && port > 0 && port < 65536 ? port : 19527;
+    return tpl.replace(AMP_PORT_RE, `$1${p}$2`);
+  }
+
+  function getAmpStatus() {
+    const installed = isManagedAmpPlugin();
+    return {
+      id: 'amp',
+      name: 'Amp',
+      detected: fs.existsSync(AMP_DIR),
+      installed,
+      partial: false,
+      stalePath: false,
+      needsRepair: false,
+      configError: null,
+      installedEvents: installed ? AMP_EVENTS : [],
+      totalEvents: AMP_EVENTS.length,
+      configPath: AMP_PLUGIN_FILE,
+      latestBackup: getLatestBackupInfo('amp'),
+      hint: '写入 ~/.config/amp/plugins/jellypet-status.ts（Amp 插件，新开的 Amp 会话自动加载）'
+    };
+  }
+
+  function installAmp(port = 19527) {
+    if (fs.existsSync(AMP_PLUGIN_FILE) && !isManagedAmpPlugin()) {
+      throw new Error('插件目录里已有同名的 jellypet-status.ts，但不是 JellyPet 写入的，已停止以保护它');
+    }
+    const text = renderAmpPlugin(port);
+    const { backupPath } = withBackupAndRollback('amp', [AMP_PLUGIN_FILE], 'install', () => {
+      writeTextAtomic(AMP_PLUGIN_FILE, text);
+    });
+    return {
+      status: getAmpStatus(),
+      summary: {
+        action: 'install',
+        agentId: 'amp',
+        backupPath,
+        addedEvents: AMP_EVENTS,
+        removedEvents: [],
+        configPath: AMP_PLUGIN_FILE
+      }
+    };
+  }
+
+  function uninstallAmp() {
+    const before = getAmpStatus();
+    // 只删自己写的；用户自己的同名文件原样留着
+    if (!before.installed) {
+      return {
+        status: before,
+        summary: { action: 'uninstall', agentId: 'amp', backupPath: null, addedEvents: [], removedEvents: [], configPath: AMP_PLUGIN_FILE }
+      };
+    }
+    const { backupPath } = withBackupAndRollback('amp', [AMP_PLUGIN_FILE], 'uninstall', () => {
+      fs.rmSync(AMP_PLUGIN_FILE, { force: true });
+    });
+    return {
+      status: getAmpStatus(),
+      summary: {
+        action: 'uninstall',
+        agentId: 'amp',
+        backupPath,
+        addedEvents: [],
+        removedEvents: AMP_EVENTS,
+        configPath: AMP_PLUGIN_FILE
+      }
+    };
+  }
+
   function getAgentStatus(agentId) {
     switch (agentId) {
       case 'claude': return getClaudeStatus();
@@ -1092,7 +1394,12 @@ export default function (pi: any) {
       case 'antigravity': return getAntigravityStatus();
       case 'minimax': return getMinimaxStatus();
       case 'codex': return getCodexStatus();
-      default: throw new Error('unknown agent: ' + agentId);
+      case 'amp': return getAmpStatus();
+      default: {
+        const generic = jsonHookAgentById.get(agentId);
+        if (generic) return generic.getStatus();
+        throw new Error('unknown agent: ' + agentId);
+      }
     }
   }
 
@@ -1108,7 +1415,9 @@ export default function (pi: any) {
         getPiStatus(),
         getAntigravityStatus(),
         getMinimaxStatus(),
-        getCodexStatus()
+        getCodexStatus(),
+        ...jsonHookAgents.map((agent) => agent.getStatus()),
+        getAmpStatus()
       ]
     };
   }
@@ -1122,7 +1431,12 @@ export default function (pi: any) {
       case 'antigravity': return enable ? installAntigravity() : uninstallAntigravity();
       case 'minimax': return enable ? installMinimax() : uninstallMinimax();
       case 'codex': return enable ? installCodex() : uninstallCodex();
-      default: throw new Error('unknown agent: ' + agentId);
+      case 'amp': return enable ? installAmp(port) : uninstallAmp();
+      default: {
+        const generic = jsonHookAgentById.get(agentId);
+        if (!generic) throw new Error('unknown agent: ' + agentId);
+        return enable ? generic.install() : generic.uninstall();
+      }
     }
   }
 

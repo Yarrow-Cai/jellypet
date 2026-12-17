@@ -2,13 +2,16 @@
   "name": "jellypet",
   "version": "0.2.0",
   "private": true,
-  "description": "JellyPet（果冻）—— 给 Kimi 的 Three.js 3D 桌宠套一个独立宿主壳",
+  "description": "JellyPet（果冻）：实时反映 AI 编程 Agent 状态的 macOS 桌面宠物",
   "author": "JellyPet",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "check": "node scripts/check-syntax.js",
-    "test": "node --test test/config.test.js test/geometry.test.js test/sessions.test.js test/pet-assets.test.js test/hooks-manager.test.js test/agent-features.test.js test/locomotion.test.js",
+    "icons": "electron scripts/build-icons.js",
+    "docs:images": "electron scripts/build-docs-images.js",
+    "docs:screenshots": "node scripts/capture-docs.js",
+    "test": "node --test test/config.test.js test/geometry.test.js test/sessions.test.js test/pet-assets.test.js test/hooks-manager.test.js test/agent-features.test.js test/locomotion.test.js test/amp-plugin.test.js test/docs.test.js",
     "test:smoke": "node --test test/smoke.test.js",
     "pack:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --dir --arm64 --x64",
     "dist:mac:unsigned": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg zip --arm64 --x64",
@@ -43,6 +46,7 @@
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
@@ -65,7 +69,26 @@
       ]
     },
     "dmg": {
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "title": "${productName} ${version}",
+      "iconSize": 112,
+      "window": {
+        "width": 660,
+        "height": 400
+      },
+      "contents": [
+        {
+          "x": 180,
+          "y": 215,
+          "type": "file"
+        },
+        {
+          "x": 480,
+          "y": 215,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
     }
   }
 }

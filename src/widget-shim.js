@@ -677,6 +677,32 @@
     document.head.appendChild(st);
   }
 
+  // ---------- 隐藏气泡：整层气泡 / 折叠按钮 / 清除条都不渲染 ----------
+  // 原版的可点区域取自这些元素的 getBoundingClientRect()，零尺寸就不会上报，
+  // 所以隐藏之后气泡原来的位置不再挡桌面点击。宠物本身的表情、颜色、音效不受影响。
+  const BUBBLES_OFF_CSS = `
+    html.jp-bubbles-off #conversation-bubble,
+    html.jp-bubbles-off #conversation-bubble-toggle,
+    html.jp-bubbles-off #conversation-stack-layers,
+    html.jp-bubbles-off #conversation-center-header,
+    html.jp-bubbles-off #conversation-close-layer { display: none !important; }
+  `;
+
+  function applyBubblesVisible(show) {
+    const off = show === false;
+    if (!document.getElementById('jp-bubbles-style') && document.head) {
+      const st = document.createElement('style');
+      st.id = 'jp-bubbles-style';
+      st.textContent = BUBBLES_OFF_CSS;
+      document.head.appendChild(st);
+    }
+    if (document.documentElement.classList.contains('jp-bubbles-off') === off) return;
+    document.documentElement.classList.toggle('jp-bubbles-off', off);
+    // 让原版重新布局并上报点击区域，再补报我们自己的那份
+    window.dispatchEvent(new Event('resize'));
+    reportExtraRegions();
+  }
+
   function permButton(cls, label, onClick) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -987,6 +1013,7 @@
     if (d.type === 'jellypet:fx') {
       if (typeof d.soundEnabled === 'boolean') soundEnabled = d.soundEnabled;
       if (typeof d.idleAntics === 'boolean') idleAnticsEnabled = d.idleAntics;
+      if (typeof d.showBubbles === 'boolean') applyBubblesVisible(d.showBubbles);
       if ('palette' in d) applyPalette(d.palette);
       if ('mix' in d) applyMix(d.mix);
       if (Number(d.plead) > 0) plead(Number(d.plead));

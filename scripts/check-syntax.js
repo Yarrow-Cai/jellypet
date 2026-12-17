@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
-const DIRS = ['src', 'src/core', 'test', 'scripts'];
+const DIRS = ['src', 'src/core', 'test', 'scripts', 'scripts/lib'];
 
 const files = [];
 for (const relDir of DIRS) {

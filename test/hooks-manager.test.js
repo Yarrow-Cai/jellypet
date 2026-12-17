@@ -102,11 +102,17 @@ test('Detects stale hook script path and repairs cleanly', () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('All 7 agents install and uninstall cleanly without touching real home', () => {
+const ALL_AGENT_IDS = [
+  'claude', 'hermes', 'kimi', 'pi', 'antigravity', 'minimax', 'codex',
+  'codebuddy', 'qoder', 'trae', 'trae-ide', 'amp'
+];
+
+test('All 12 agents install and uninstall cleanly without touching real home', () => {
   const { tmpDir, homeDir, backupDir, scriptPath } = setupEnv();
   const mgr = createHooksManager({ homeDir, backupDir, hookScriptPath: scriptPath });
+  assert.deepEqual(mgr.listHooks(19527).agents.map((a) => a.id), ALL_AGENT_IDS);
 
-  for (const agentId of ['claude', 'hermes', 'kimi', 'pi', 'antigravity', 'minimax', 'codex']) {
+  for (const agentId of ALL_AGENT_IDS) {
     const on = mgr.toggleHookWithSummary(agentId, true, 19527);
     assert.equal(on.status.installed, true, `${agentId} should be installed`);
     assert.equal(on.status.partial, false, `${agentId} should not be partial`);
@@ -118,6 +124,256 @@ test('All 7 agents install and uninstall cleanly without touching real home', ()
   // Verify restore works for newly created files (deletes them back)
   mgr.restoreHookBackup('pi');
   assert.equal(mgr.getAgentStatus('pi').installed, true);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+for (const { id, dir, label } of [
+  { id: 'codebuddy', dir: '.codebuddy', label: 'CodeBuddy Code' },
+  { id: 'qoder', dir: '.qoder', label: 'Qoder' }
+]) {
+  test(`${id}: keeps the user's hooks and settings, stays idempotent and keeps the file mode`, () => {
+    const { tmpDir, homeDir, backupDir, scriptPath } = setupEnv();
+    const file = path.join(homeDir, dir, 'settings.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({
+      trustedDirectories: ['/work/**'],
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo user-hook' }] }] }
+    }, null, 2), { mode: 0o600 });
+    fs.chmodSync(file, 0o600);
+
+    const mgr = createHooksManager({ homeDir, backupDir, hookScriptPath: scriptPath });
+    const before = mgr.getAgentStatus(id);
+    assert.equal(before.detected, true);
+    assert.equal(before.installed, false);
+
+    const first = mgr.toggleHookWithSummary(id, true, 19527);
+    assert.equal(first.status.installed, true);
+    assert.equal(first.status.partial, false);
+    assert.equal(first.status.installedEvents.length, 9);
+    mgr.toggleHookWithSummary(id, true, 19527);
+
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(cfg.trustedDirectories, ['/work/**']);
+    assert.equal(cfg.hooks.PreToolUse.length, 2, 'one user group + one JellyPet group, no duplicates');
+    assert.equal(cfg.hooks.PreToolUse[0].hooks[0].command, 'echo user-hook');
+    const mine = cfg.hooks.PreToolUse[1];
+    assert.equal(mine.matcher, undefined, 'no matcher = every tool');
+    assert.equal(mine.hooks[0].command, `"${scriptPath}" "" "${label}"`);
+    assert.equal(mine.hooks[0].timeout, 5);
+    // 等你确认只上报状态，不接管审批
+    assert.doesNotMatch(cfg.hooks.PermissionRequest[0].hooks[0].command, /permission/);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'settings.json may hold secrets: do not widen its mode');
+
+    mgr.toggleHookWithSummary(id, false, 19527);
+    const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(after.trustedDirectories, ['/work/**']);
+    assert.equal(after.hooks.PreToolUse.length, 1);
+    assert.equal(after.hooks.PreToolUse[0].hooks[0].command, 'echo user-hook');
+    assert.equal(after.hooks.Stop, undefined);
+    assert.equal(mgr.getAgentStatus(id).installed, false);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+}
+
+test('Trae CLI and Trae IDE are separate files with their own shapes', () => {
+  const { tmpDir, homeDir, backupDir, scriptPath } = setupEnv();
+  const mgr = createHooksManager({ homeDir, backupDir, hookScriptPath: scriptPath });
+  const cliFile = path.join(homeDir, '.trae', 'cli', 'hooks.json');
+  const ideFile = path.join(homeDir, '.trae', 'hooks.json');
+
+  // 只有 ~/.trae（IDE）时，CLI 不算检测到
+  fs.mkdirSync(path.join(homeDir, '.trae'), { recursive: true });
+  assert.equal(mgr.getAgentStatus('trae-ide').detected, true);
+  assert.equal(mgr.getAgentStatus('trae').detected, false);
+
+  mgr.toggleHookWithSummary('trae', true, 19527);
+  mgr.toggleHookWithSummary('trae-ide', true, 19527);
+  assert.equal(mgr.getAgentStatus('trae').detected, true);
+
+  const cli = JSON.parse(fs.readFileSync(cliFile, 'utf8'));
+  assert.deepEqual(Object.keys(cli), ['hooks']);
+  assert.deepEqual(Object.keys(cli.hooks), ['UserPromptSubmit', 'PreToolUse', 'Stop']);
+  assert.equal(cli.hooks.Stop[0].hooks[0].command, `"${scriptPath}" "" "Trae"`);
+
+  const ide = JSON.parse(fs.readFileSync(ideFile, 'utf8'));
+  assert.deepEqual(Object.keys(ide), ['version', 'hooks'], 'version comes first, like the official example');
+  assert.equal(ide.version, 1);
+  assert.deepEqual(Object.keys(ide.hooks), ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification', 'Stop']);
+  assert.equal(ide.hooks.Notification[0].matcher, undefined, 'no matcher = every notification type');
+
+  // 卸载 IDE 不影响 CLI
+  mgr.toggleHookWithSummary('trae-ide', false, 19527);
+  assert.equal(mgr.getAgentStatus('trae-ide').installed, false);
+  assert.equal(mgr.getAgentStatus('trae').installed, true);
+
+  // 已有 version 的文件：不重复、不改
+  fs.writeFileSync(ideFile, JSON.stringify({ version: 1, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }));
+  mgr.toggleHookWithSummary('trae-ide', true, 19527);
+  const merged = JSON.parse(fs.readFileSync(ideFile, 'utf8'));
+  assert.deepEqual(Object.keys(merged), ['version', 'hooks']);
+  assert.equal(merged.hooks.Stop.length, 2);
+  assert.equal(merged.hooks.Stop[0].hooks[0].command, 'echo mine');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('generic agents follow a symlinked config instead of replacing the link', () => {
+  const { tmpDir, homeDir, backupDir, scriptPath } = setupEnv();
+  const real = path.join(tmpDir, 'dotfiles', 'qoder-settings.json');
+  const link = path.join(homeDir, '.qoder', 'settings.json');
+  fs.mkdirSync(path.dirname(real), { recursive: true });
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.writeFileSync(real, JSON.stringify({ model: 'x' }));
+  fs.symlinkSync(real, link);
+
+  const mgr = createHooksManager({ homeDir, backupDir, hookScriptPath: scriptPath });
+  mgr.toggleHookWithSummary('qoder', true, 19527);
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true, 'the link must survive');
+  const cfg = JSON.parse(fs.readFileSync(real, 'utf8'));
+  assert.equal(cfg.model, 'x');
+  assert.ok(cfg.hooks.Stop);
+
+  // 回滚也要写回真实文件，不把链接变成普通文件
+  mgr.restoreHookBackup('qoder');
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(real, 'utf8')), { model: 'x' });
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('generic agents detect a stale script path and repair it without duplicating entries', () => {
+  const { tmpDir, homeDir, backupDir, scriptPath } = setupEnv();
+  createHooksManager({ homeDir, backupDir, hookScriptPath: '/old/location/hooks/agent-state.sh' })
+    .toggleHookWithSummary('codebuddy', true, 19527);
+
+  const mgr = createHooksManager({ homeDir, backupDir, hookScriptPath: scriptPath });
+  const stale = mgr.getAgentStatus('codebuddy');
+  assert.equal(stale.installed, true);
+  assert.equal(stale.stalePath, true);
+  assert.equal(stale.needsRepair, true);
+
+  const repaired = mgr.repairHook('codebuddy', 19527);
+  assert.equal(repaired.status.stalePath, false);
+  assert.equal(repaired.status.needsRepair, false);
+  const cfg = JSON.parse(fs.readFileSync(path.join(homeDir, '.codebuddy', 'settings.json'), 'utf8'));
+  assert.equal(cfg.hooks.Stop.length, 1);
+  assert.ok(cfg.hooks.Stop[0].hooks[0].command.includes(scriptPath));
+
+  // 只装了一部分事件 → 需要修复
+  delete cfg.hooks.Stop;
+  fs.writeFileSync(path.join(homeDir, '.codebuddy', 'settings.json'), JSON.stringify(cfg));
+  const partial = mgr.getAgentStatus('codebuddy');
+  assert.equal(partial.partial, true);
+  assert.equal(partial.needsRepair, true);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('generic agents refuse to touch broken or mis-shaped config', () => {
+  const { tmpDir, homeDir, backupDir, scriptPath } = setupEnv();
+  const mgr = createHooksManager({ homeDir, backupDir, hookScriptPath: scriptPath });
+
+  const qoderFile = path.join(homeDir, '.qoder', 'settings.json');
+  fs.mkdirSync(path.dirname(qoderFile), { recursive: true });
+  fs.writeFileSync(qoderFile, '{ "hooks": { oops }');
+  assert.ok(mgr.getAgentStatus('qoder').configError);
+  assert.throws(() => mgr.toggleHookWithSummary('qoder', true, 19527), /JSON 解析失败/);
+  assert.throws(() => mgr.toggleHookWithSummary('qoder', false, 19527), /JSON 解析失败/);
+  assert.equal(fs.readFileSync(qoderFile, 'utf8'), '{ "hooks": { oops }');
+
+  const cbFile = path.join(homeDir, '.codebuddy', 'settings.json');
+  fs.mkdirSync(path.dirname(cbFile), { recursive: true });
+  fs.writeFileSync(cbFile, '{ "hooks": [] }');
+  assert.throws(() => mgr.toggleHookWithSummary('codebuddy', true, 19527), /hooks 字段不是对象/);
+  assert.equal(fs.readFileSync(cbFile, 'utf8'), '{ "hooks": [] }');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('install also sweeps JellyPet entries left under events a previous version wrote', () => {
+  const { tmpDir, homeDir, backupDir, scriptPath } = setupEnv();
+  const file = path.join(homeDir, '.trae', 'cli', 'hooks.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({
+    hooks: {
+      PostToolUse: [
+        { hooks: [{ type: 'command', command: `"${scriptPath}" "" "Trae"` }] },
+        { hooks: [{ type: 'command', command: 'echo keep-me' }] }
+      ]
+    }
+  }));
+  const mgr = createHooksManager({ homeDir, backupDir, hookScriptPath: scriptPath });
+  mgr.toggleHookWithSummary('trae', true, 19527);
+  const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(cfg.hooks.PostToolUse.length, 1, 'our stale group is gone');
+  assert.equal(cfg.hooks.PostToolUse[0].hooks[0].command, 'echo keep-me');
+  assert.deepEqual(Object.keys(cfg.hooks).sort(), ['PostToolUse', 'PreToolUse', 'Stop', 'UserPromptSubmit']);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('Amp: installs the managed plugin with the port baked in, and round-trips through uninstall and restore', () => {
+  const { tmpDir, homeDir, backupDir, scriptPath } = setupEnv();
+  const mgr = createHooksManager({ homeDir, backupDir, hookScriptPath: scriptPath });
+  const file = path.join(homeDir, '.config', 'amp', 'plugins', 'jellypet-status.ts');
+
+  const before = mgr.getAgentStatus('amp');
+  assert.equal(before.detected, false);
+  assert.equal(before.installed, false);
+
+  const on = mgr.toggleHookWithSummary('amp', true, 19530);
+  assert.equal(on.status.installed, true);
+  assert.deepEqual(on.status.installedEvents, ['agent.start', 'tool.call', 'tool.result', 'agent.end']);
+  assert.equal(on.status.configPath, file);
+  const text = fs.readFileSync(file, 'utf8');
+  assert.ok(text.startsWith('// @jellypet-managed-amp-plugin'));
+  assert.match(text, /const DEFAULT_PORT = 19530 \/\/ @jellypet-port/);
+
+  // 重装（比如端口变了）覆盖自己的文件；非法端口退回默认值
+  mgr.toggleHookWithSummary('amp', true, 'not-a-port');
+  assert.match(fs.readFileSync(file, 'utf8'), /const DEFAULT_PORT = 19527 \/\/ @jellypet-port/);
+
+  const off = mgr.toggleHookWithSummary('amp', false, 19527);
+  assert.equal(off.status.installed, false);
+  assert.equal(fs.existsSync(file), false);
+  assert.ok(off.summary.backupPath && fs.existsSync(off.summary.backupPath));
+
+  mgr.restoreHookBackup('amp');
+  assert.equal(mgr.getAgentStatus('amp').installed, true);
+  assert.equal(fs.existsSync(file), true);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('Amp: never overwrites or deletes a same-named plugin it did not write', () => {
+  const { tmpDir, homeDir, backupDir, scriptPath } = setupEnv();
+  const mgr = createHooksManager({ homeDir, backupDir, hookScriptPath: scriptPath });
+  const file = path.join(homeDir, '.config', 'amp', 'plugins', 'jellypet-status.ts');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const mine = 'export default function () { /* hand written */ }\n';
+  fs.writeFileSync(file, mine);
+
+  assert.equal(mgr.getAgentStatus('amp').installed, false);
+  assert.throws(() => mgr.toggleHookWithSummary('amp', true, 19527), /不是 JellyPet 写入的/);
+  assert.equal(fs.readFileSync(file, 'utf8'), mine);
+
+  const off = mgr.toggleHookWithSummary('amp', false, 19527);
+  assert.equal(off.status.installed, false);
+  assert.equal(off.summary.backupPath, null);
+  assert.equal(fs.readFileSync(file, 'utf8'), mine);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('Amp: a damaged plugin template aborts the install instead of writing garbage', () => {
+  const { tmpDir, homeDir, backupDir, scriptPath } = setupEnv();
+  const badTemplate = path.join(tmpDir, 'bad.ts');
+  fs.writeFileSync(badTemplate, '// no marker, no port placeholder\n');
+  const mgr = createHooksManager({ homeDir, backupDir, hookScriptPath: scriptPath, ampPluginTemplatePath: badTemplate });
+  assert.throws(() => mgr.toggleHookWithSummary('amp', true, 19527), /模板已损坏/);
+  assert.equal(fs.existsSync(path.join(homeDir, '.config', 'amp', 'plugins', 'jellypet-status.ts')), false);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -237,6 +493,31 @@ test('Hook script ignores notifications that are not asking for input', async ()
     assert.equal(received[0].text, 'Claude needs your permission to use Bash');
     // 通知文案不拿来当会话标题
     assert.equal(received[0].fallbackTitle, true);
+  });
+});
+
+test('Hook script understands Trae: RunCommand details, path-based file tools and wait-for-you notifications', async () => {
+  await withStateServer(async ({ port, received }) => {
+    const run = (payload) => runHookScript(HOOK_SCRIPT, ['', 'Trae'], { port, stdin: JSON.stringify(payload) });
+    const base = { session_id: 't1', cwd: '/tmp/demo-project' };
+    await run({ ...base, hook_event_name: 'PreToolUse', tool_name: 'RunCommand', tool_input: { command: 'npm run build' } });
+    await run({ ...base, hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { path: '/tmp/demo-project/src/app.ts' } });
+    // idle_prompt 只是「任务完成」，不打扰；其余几种都是在等你操作
+    await run({ ...base, hook_event_name: 'Notification', notification_type: 'idle_prompt', message: 'Agent has completed the task' });
+    for (const type of ['permission_prompt', 'ask_user_question', 'document_review', 'browser_interaction']) {
+      await run({ ...base, hook_event_name: 'Notification', notification_type: type, message: `waiting: ${type}` });
+    }
+
+    assert.equal(received.length, 6, 'idle_prompt must not be posted');
+    const [shell, read, ...asks] = received;
+    assert.equal(shell.state, 'working');
+    assert.equal(shell.agent, 'Trae');
+    assert.equal(shell.toolName, 'RunCommand');
+    assert.equal(shell.detail, 'npm run build');
+    assert.equal(read.toolName, 'Read');
+    assert.equal(read.detail, 'app.ts');
+    assert.deepEqual(asks.map((a) => a.state), ['waiting', 'waiting', 'waiting', 'waiting']);
+    assert.equal(asks[1].text, 'waiting: ask_user_question');
   });
 });
 
