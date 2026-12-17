@@ -38,6 +38,7 @@ const {
   shouldReleasePending
 } = require('./core/agent-events');
 const { getAgentPalette, AGENT_PALETTES } = require('./core/config');
+const { planMove, trajectory, chooseNext } = require('./core/locomotion');
 const petAssets = require('./pet-assets');
 const hooksManager = require('./hooks-manager');
 
@@ -249,8 +250,16 @@ function updateSessionState(payload = {}) {
   const { status, triggerFx } = sessionStore.updateSessionState(next);
   pushStatus(status);
   syncActivePalette();
-  if (triggerFx) sendFx(triggerFx);
-  else maybeToolFx(next);
+  if (triggerFx && triggerFx.dundun && config.autoHop !== false && canMoveNow()) {
+    // 长任务收工：真的蹦跳着走几步庆祝，而不是原地跳
+    const { dundun, ...rest } = triggerFx;
+    sendFx(rest);
+    celebrateHops(dundun);
+  } else if (triggerFx) {
+    sendFx(triggerFx);
+  } else {
+    maybeToolFx(next);
+  }
   return status;
 }
 
@@ -803,6 +812,9 @@ function createDevApi() {
     sendFx,
     dockToTop,
     resetPosition,
+    demoMove,
+    ballOnScreen: () => ballOnScreen(),
+    moveState: () => ({ dockSide, chainBusy, moving: Boolean(moveRun), crawl: crawlState.mode, restInMs: moveRestUntil - Date.now() }),
     sessions,
     pendingPermissions,
     screen,
@@ -964,6 +976,7 @@ ipcMain.on('jp:move', (_e, { x, y } = {}) => {
 
 ipcMain.handle('jp:snap', async () => {
   isDraggingWin = false;
+  restAfterMove(3, 6); // 放下后先歇几秒，再自己蹦跳着走
   if (!win) return null;
   if (!config.snap) { ensureVisible(); return null; }
 
@@ -1023,6 +1036,8 @@ async function animateDock(dx, dy, side) {
 /** Used by the settings test: hang the pet from the top edge right where it is. */
 async function dockToTop() {
   if (!win || win.isDestroyed()) return null;
+  cancelMove();
+  restAfterMove(8, 12);
   isDraggingWin = false;
   const b = win.getBounds();
   const wa = screen.getDisplayMatching(b).workArea;
@@ -1040,6 +1055,7 @@ function clearCrawlMotion() {
 }
 
 ipcMain.on('jp:drag-start', () => {
+  cancelMove();
   dockSide = null;
   isDraggingWin = true;
   crawlState = { mode: 'dwell', left: 4, dir: crawlState.dir, phase: 0, motionActive: crawlState.motionActive };
@@ -1142,26 +1158,247 @@ ipcMain.on('jp:permission-decide', (e, { id, decision } = {}) => {
   }
 });
 
+// ---------- 自动移动：蹦跳（平地 / 跳上墙 / 贴墙跳 / 跳下来）与沿边爬行共用一个调度 ----------
+// 歇够了就按所在位置挑下一个动作；悬停、拖动、有 Agent 等你确认时原地不动。
+let moveRestUntil = Date.now() + 6000;
+let moveDir = Math.random() < 0.5 ? -1 : 1; // 平地上的前进方向
+let wallDir = -1; // 墙上：-1 往上，+1 往下
+let moveToken = 0;
+let moveRun = null; // 正在播放的一次移动
+let chainBusy = false; // 一串连续移动（连跳）进行中
+
+function restAfterMove(minSec = 3, maxSec = 8) {
+  moveRestUntil = Date.now() + (minSec + Math.random() * (maxSec - minSec)) * 1000;
+}
+
+function hasWaitingSession() {
+  for (const s of sessions.values()) {
+    if (s.state === 'waiting' && !s.isReminder) return true;
+  }
+  return false;
+}
+
+function canMoveNow() {
+  return Boolean(win && !win.isDestroyed() && win.isVisible() && !isDraggingWin && !isHoveringPet && !hasWaitingSession());
+}
+
+function ballOnScreen() {
+  const b = win.getBounds();
+  const br = ballRect();
+  return { x: b.x + br.x + contentOffset.x, y: b.y + br.y + contentOffset.y, w: br.width, h: br.height };
+}
+
+function moveEnv() {
+  const disp = screen.getDisplayMatching(win.getBounds());
+  return {
+    ball: ballOnScreen(),
+    workArea: disp.workArea,
+    screenBottom: disp.bounds.y + disp.bounds.height,
+    dockSide,
+    snap: Boolean(config.snap)
+  };
+}
+
+function cancelMove() {
+  moveToken++;
+  if (moveRun) {
+    moveRun = null;
+    sendFx({ hopCancel: true });
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Play one planned move: the window follows the trajectory frame by frame, the renderer squashes in sync. */
+async function performMove(plan) {
+  if (!plan || !win || win.isDestroyed()) return false;
+  const token = ++moveToken;
+  moveRun = { token, plan };
+  crawlState.mode = 'dwell';
+  clearCrawlMotion();
+  const b0 = win.getBounds();
+  const wa = screen.getDisplayMatching(b0).workArea;
+  // 以出发时、lift=0 下的球位置为基准，整个动作里不受呼吸/形变造成的 bounds 抖动影响
+  const br0 = effectiveBodyRect(bodyRect, bodyLift, 0);
+  const rel = { x: br0.x + contentOffset.x, y: br0.y + contentOffset.y };
+  sendFx({
+    hop: {
+      kind: plan.kind,
+      crouchMs: plan.crouchMs,
+      airMs: plan.airMs,
+      landMs: plan.landMs,
+      departContact: plan.departContact,
+      landContact: plan.landContact,
+      landSide: plan.landSide,
+      travel: { x: plan.to.x - plan.from.x, y: plan.to.y - plan.from.y },
+      sfx: plan.sfx,
+      big: Boolean(plan.big)
+    }
+  });
+  const start = Date.now();
+  let frame = 0;
+  for (;;) {
+    if (token !== moveToken || !win || win.isDestroyed()) return false;
+    const p = Math.min(1, (Date.now() - start) / plan.durMs);
+    const pos = trajectory(plan, p);
+    const vx = Math.round(pos.x - rel.x);
+    const vy = Math.round(pos.y - rel.y);
+    const wy = Math.max(vy, wa.y); // 窗口顶不过菜单栏：剩下的用 lift 在页面里抬
+    const cur = win.getBounds();
+    if (cur.x !== vx || cur.y !== wy) win.setPosition(vx, wy);
+    setLift(wy - vy);
+    if (pos.phase === 'air' && dockSide) dockSide = null; // 离开贴着的那条边
+    if (++frame % 4 === 0) sendViewportSafeArea();
+    if (p >= 1) break;
+    await sleep(16);
+  }
+  dockSide = plan.landSide ? { ...plan.landSide } : null;
+  moveRun = null;
+  sendViewportSafeArea();
+  return true;
+}
+
+/** Run `count` moves of one kind in a row (each planned from where the last one landed). */
+async function runChain(kind, count = 1, dir) {
+  if (chainBusy) return false;
+  chainBusy = true;
+  const token = moveToken;
+  try {
+    let d = dir;
+    for (let i = 0; i < count; i++) {
+      if (i > 0) {
+        await sleep(70 + Math.random() * 140);
+        // 每跳一下 moveToken +1；对不上说明中途被拖走 / 取消了
+        if (moveToken !== token + i || isDraggingWin) return false;
+      }
+      const plan = planMove(kind, moveEnv(), { dir: d });
+      if (!plan) return i > 0;
+      const ok = await performMove(plan);
+      if (!ok) return false;
+      d = plan.dir;
+      if (kind === 'hop' || kind === 'toWall') moveDir = plan.dir;
+      if (kind === 'wallHop') wallDir = plan.dir;
+    }
+    return true;
+  } finally {
+    chainBusy = false;
+  }
+}
+
+function startCrawl() {
+  crawlState.mode = 'crawl';
+  crawlState.left = (2 + Math.floor(Math.random() * 3)) * 0.85;
+  crawlState.phase = 0;
+  if (Math.random() < 0.5) crawlState.dir = -crawlState.dir;
+}
+
+function startNextMove() {
+  const env = moveEnv();
+  const choice = chooseNext(env, {
+    autoHop: config.autoHop !== false,
+    crawl: Boolean(config.edgeCrawl),
+    dir: env.dockSide && env.dockSide.x ? wallDir : moveDir
+  });
+  if (!choice) {
+    restAfterMove(8, 15);
+    return;
+  }
+  if (choice.kind === 'crawl') {
+    startCrawl();
+    return;
+  }
+  if (choice.kind === 'pendulum') {
+    sendFx({ pendulum: 0.24 });
+    restAfterMove(6, 14);
+    return;
+  }
+  runChain(choice.kind, choice.count, choice.dir).finally(() => restAfterMove(3, 9));
+}
+
+/** Long task done: hop a few steps toward the middle of the screen (or along the wall). */
+function celebrateHops(n = 3) {
+  if (chainBusy || moveRun) return;
+  const env = moveEnv();
+  const where = env.dockSide ? (env.dockSide.y > 0 ? 'floor' : env.dockSide.y < 0 ? 'ceiling' : 'wall') : 'free';
+  if (where === 'ceiling') {
+    sendFx({ dundun: n });
+    return;
+  }
+  const kind = where === 'wall' ? 'wallHop' : 'hop';
+  const center = env.workArea.x + env.workArea.width / 2;
+  const dir = kind === 'hop' ? (env.ball.x < center ? 1 : -1) : wallDir;
+  runChain(kind, n, dir).finally(() => restAfterMove(4, 9));
+}
+
+/** Settings demos: get into the right spot first, then play the move. */
+async function demoMove(name) {
+  cancelMove();
+  crawlState.mode = 'dwell';
+  clearCrawlMotion();
+  await sleep(60);
+  const where = () => {
+    const ds = dockSide;
+    return ds ? (ds.y > 0 ? 'floor' : ds.y < 0 ? 'ceiling' : 'wall') : 'free';
+  };
+  const getDown = async () => {
+    if (where() === 'wall') return runChain('offWall', 1);
+    if (where() === 'ceiling') return runChain('drop', 1);
+    return true;
+  };
+  const getOnWall = async () => {
+    if (where() === 'wall') return true;
+    await getDown();
+    const env = moveEnv();
+    const center = env.workArea.x + env.workArea.width / 2;
+    const dir = env.ball.x < center ? -1 : 1;
+    // 先蹦到墙边，再跳上去
+    for (let i = 0; i < 40; i++) {
+      if (planMove('toWall', moveEnv(), { dir })) break;
+      const plan = planMove('hop', moveEnv(), { dir });
+      if (!plan || plan.dir !== dir || !(await performMove(plan))) return false;
+    }
+    return runChain('toWall', 1, dir);
+  };
+  try {
+    switch (name) {
+      case 'hop':
+        await getDown();
+        return await runChain('hop', 4, moveDir);
+      case 'toWall':
+        return await getOnWall();
+      case 'wallHop':
+        if (!(await getOnWall())) return false;
+        await sleep(400);
+        return await runChain('wallHop', 2, -1);
+      case 'jumpDown':
+        if (where() !== 'wall' && where() !== 'ceiling' && !(await getOnWall())) return false;
+        await sleep(400);
+        return await getDown();
+      default:
+        return false;
+    }
+  } finally {
+    restAfterMove(5, 9);
+  }
+}
+
 setInterval(() => {
   if (!win || win.isDestroyed() || !win.isVisible()) return;
-  // 倒挂在顶边时不爬，改由渲染层做钟摆摇晃
-  if (!config.edgeCrawl || !dockSide || dockSide.y < 0 || isDraggingWin || isHoveringPet) {
+  if (moveRun || chainBusy) return;
+  if (crawlState.mode !== 'crawl') {
     clearCrawlMotion();
+    if (canMoveNow() && Date.now() >= moveRestUntil) startNextMove();
+    return;
+  }
+  // 倒挂在顶边时不爬（那里荡钟摆）；悬停 / 拖动时停下
+  if (!config.edgeCrawl || !dockSide || dockSide.y < 0 || isDraggingWin || isHoveringPet) {
+    crawlState.mode = 'dwell';
+    clearCrawlMotion();
+    restAfterMove(2, 5);
     return;
   }
   const dt = 0.033;
   crawlState.left -= dt;
-  if (crawlState.mode === 'dwell') {
-    clearCrawlMotion();
-    if (crawlState.left <= 0) {
-      crawlState.mode = 'crawl';
-      const cycles = 2 + Math.floor(Math.random() * 3);
-      crawlState.left = cycles * 0.85;
-      crawlState.phase = 0;
-      if (Math.random() < 0.5) crawlState.dir = -crawlState.dir;
-    }
-    return;
-  }
 
   const cycleFreq = (Math.PI * 2) / 0.85;
   crawlState.phase += dt * cycleFreq;
@@ -1199,9 +1436,9 @@ setInterval(() => {
 
   const resetDwell = () => {
     crawlState.mode = 'dwell';
-    crawlState.left = 4.0 + Math.random() * 5.0;
     crawlState.phase = 0;
     clearCrawlMotion();
+    restAfterMove(4, 9);
   };
 
   const stepPx = crawlState.dir * speed * dt;
@@ -1504,6 +1741,8 @@ function buildMenu() {
 
 function resetPosition() {
   if (!win || win.isDestroyed()) return;
+  cancelMove();
+  restAfterMove(5, 9);
   const pt = screen.getCursorScreenPoint();
   const d = screen.getDisplayNearestPoint(pt);
   contentOffset = { x: 0, y: 0 };
@@ -1632,6 +1871,11 @@ ipcMain.handle('settings:test-action', async (_e, name) => {
     case 'dundun':
       sendFx({ dundun: 3 });
       return true;
+    case 'hop':
+    case 'toWall':
+    case 'wallHop':
+    case 'jumpDown':
+      return demoMove(name);
     case 'pendulum':
       return Boolean(await dockToTop());
     case 'plead':

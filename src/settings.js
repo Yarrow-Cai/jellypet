@@ -57,6 +57,7 @@ function render(c) {
   $('alwaysOnTop').checked = !!c.alwaysOnTop;
   $('snap').checked = !!c.snap;
   $('edgeCrawl').checked = c.edgeCrawl !== false;
+  $('autoHop').checked = c.autoHop !== false;
   $('sound').checked = c.sound !== false;
   $('passthrough').checked = !!c.passthrough;
   $('autoLaunch').checked = !!c.autoLaunch;
@@ -119,6 +120,7 @@ $('permissionWaitSec').addEventListener('change', (e) => {
 $('alwaysOnTop').addEventListener('change', (e) => apply({ alwaysOnTop: e.target.checked }));
 $('snap').addEventListener('change', (e) => apply({ snap: e.target.checked }));
 $('edgeCrawl').addEventListener('change', (e) => apply({ edgeCrawl: e.target.checked }));
+$('autoHop').addEventListener('change', (e) => apply({ autoHop: e.target.checked }));
 $('sound').addEventListener('change', (e) => apply({ sound: e.target.checked }));
 $('passthrough').addEventListener('change', (e) => apply({ passthrough: e.target.checked }));
 $('autoLaunch').addEventListener('change', (e) => apply({ autoLaunch: e.target.checked }));
@@ -155,14 +157,22 @@ document.querySelectorAll('[data-state]').forEach((b) => {
 $('testMulti').addEventListener('click', () => window.jpSettings.testMulti());
 const ACTION_TOASTS = {
   dundun: '墩墩墩～',
+  hop: '蹦跳前进中～',
+  toWall: '蹦到墙边，跳上去',
+  wallHop: '在墙上跳一跳再贴回去',
+  jumpDown: '跳下来，墩！',
   pendulum: '已吸到顶边，荡起来了',
   plead: '哭唧唧…',
   permission: '气泡里出现了一条权限请求，点按钮试试'
 };
 document.querySelectorAll('[data-action]').forEach((b) => {
   b.addEventListener('click', async () => {
-    const ok = await window.jpSettings.testAction(b.dataset.action);
-    showToast(ok ? ACTION_TOASTS[b.dataset.action] || '已触发' : '没能触发（宠物窗口未就绪？）');
+    const name = b.dataset.action;
+    const long = ['hop', 'toWall', 'wallHop', 'jumpDown'].includes(name);
+    if (long) showToast(ACTION_TOASTS[name]);
+    const ok = await window.jpSettings.testAction(name);
+    if (!long) showToast(ok ? ACTION_TOASTS[name] || '已触发' : '没能触发（宠物窗口未就绪？）');
+    else if (!ok) showToast('这次没跳成（被拖动或打断了）');
   });
 });
 document.querySelectorAll('[data-expr]').forEach((b) => {

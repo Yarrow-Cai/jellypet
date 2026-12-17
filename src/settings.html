@@ -233,7 +233,11 @@
         <label class="switch"><input type="checkbox" id="snap" /><span class="slider"></span></label>
       </div>
       <div class="row">
-        <div><div class="label">沿边自动爬行</div><div class="hint">贴边停稳后隔几秒沿屏幕边缘慢爬（悬停自动暂停）</div></div>
+        <div><div class="label">自动蹦跳移动</div><div class="hint">放下后自己蹲跳着走：平地蹦跳、跳上墙、贴墙跳、从墙上或顶上跳下来</div></div>
+        <label class="switch"><input type="checkbox" id="autoHop" /><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">沿边自动爬行</div><div class="hint">贴边时也会沿屏幕边缘慢爬，和蹦跳轮流出现（悬停自动暂停）</div></div>
         <label class="switch"><input type="checkbox" id="edgeCrawl" /><span class="slider"></span></label>
       </div>
       <div class="row">
@@ -317,9 +321,12 @@
 
     <div class="card">
       <h2>动作测试</h2>
-      <div class="hint" style="margin-bottom:8px">墩墩：落地压扁再弹起；钟摆：先吸到屏幕顶边再荡；哭唧唧：等太久、失败、被拒绝时出现</div>
+      <div class="hint" style="margin-bottom:8px">蹦跳会先把它带到合适的位置再演示（比如先蹦到墙边再跳上去）；钟摆会先吸到屏幕顶边；哭唧唧在等太久、失败、被拒绝时出现</div>
       <div class="btns" style="padding-top:4px">
-        <button class="act sm" data-action="dundun">史莱姆墩墩</button>
+        <button class="act sm" data-action="hop">蹦跳前进</button>
+        <button class="act sm" data-action="toWall">跳上墙</button>
+        <button class="act sm" data-action="wallHop">贴墙跳</button>
+        <button class="act sm" data-action="jumpDown">跳下来</button>
         <button class="act sm" data-action="pendulum">贴顶钟摆</button>
         <button class="act sm" data-action="plead">哭唧唧</button>
         <button class="act sm" data-action="permission">模拟权限请求</button>

@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "check": "node scripts/check-syntax.js",
-    "test": "node --test test/config.test.js test/geometry.test.js test/sessions.test.js test/pet-assets.test.js test/hooks-manager.test.js test/agent-features.test.js",
+    "test": "node --test test/config.test.js test/geometry.test.js test/sessions.test.js test/pet-assets.test.js test/hooks-manager.test.js test/agent-features.test.js test/locomotion.test.js",
     "test:smoke": "node --test test/smoke.test.js",
     "pack:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --dir --arm64 --x64",
     "dist:mac:unsigned": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg zip --arm64 --x64",

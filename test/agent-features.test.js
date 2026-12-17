@@ -74,6 +74,12 @@ test('sanitizeConfig merges agentPalettes, deletes with null and drops unknown a
   assert.deepEqual(cfg.agentPalettes, { 'Claude Code': '#123456' });
 });
 
+test('autoHop is on by default and can be switched off', () => {
+  assert.equal(DEFAULT_CONFIG.autoHop, true);
+  assert.equal(sanitizeConfig({ autoHop: false }).autoHop, false);
+  assert.equal(sanitizeConfig({ autoHop: 'nope' }).autoHop, true);
+});
+
 test('sanitizeConfig validates permissionWaitSec, agentMix and idleAntics', () => {
   assert.equal(DEFAULT_CONFIG.permissionWaitSec, 60);
   assert.equal(sanitizeConfig({ permissionWaitSec: 120 }).permissionWaitSec, 120);

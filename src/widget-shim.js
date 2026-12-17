@@ -87,6 +87,9 @@
         playTone(170, 80, 0.13, 'sine', 0.13);
         playTone(340, 180, 0.06, 'triangle', 0.03);
         break;
+      case 'hop':
+        playTone(300, 170, 0.07, 'sine', 0.055);
+        break;
       case 'sad':
         playTone(720, 540, 0.24, 'triangle', 0.055, 0);
         playTone(640, 430, 0.34, 'triangle', 0.05, 0.26);
@@ -124,8 +127,10 @@
   const easeOut = (t) => 1 - Math.pow(1 - t, 3);
 
   function addBodyEffect(durMs, fn, onEnd) {
-    bodyEffects.add({ start: performance.now(), dur: durMs, fn, onEnd });
+    const fx = { start: performance.now(), dur: durMs, fn, onEnd };
+    bodyEffects.add(fx);
     if (!bodyRaf) bodyRaf = requestAnimationFrame(tickBodyEffects);
+    return fx;
   }
 
   function tickBodyEffects(now) {
@@ -197,6 +202,131 @@
       }
       return { sx: 1 / Math.sqrt(sy), sy, dy: hop + BODY_R * (sy - 1) };
     });
+  }
+
+  // ---------- 蹦跳移动的形变：主进程挪窗口走轨迹，这里按同样的三段时长压扁 / 拉长 / 贴回去 ----------
+  // contact 是屏幕坐标里“贴着哪一面”（与 dockSide 同义，y 向下为正）；换成组坐标要翻转 y。
+  let hopRun = null; // { fx, timers }
+  const smooth = (t) => t * t * (3 - 2 * t);
+  const easeInOutSine = (t) => 0.5 - 0.5 * Math.cos(Math.PI * t);
+  const toGroup = (c) => ({ x: (c && c.x) || 0, y: -((c && c.y) ?? 1) });
+  const axisOf = (cg) => (Math.abs(cg.x) > Math.abs(cg.y) ? 'x' : 'y');
+
+  function axisScale(axis, s) {
+    const o = 1 / Math.sqrt(s);
+    return axis === 'x' ? { sx: s, sy: o } : { sx: o, sy: s };
+  }
+
+  function keyed(keys, u) {
+    for (let i = 1; i < keys.length; i++) {
+      const [u1, v1] = keys[i];
+      const [u0, v0] = keys[i - 1];
+      if (u <= u1) return v0 + (v1 - v0) * smooth((u - u0) / (u1 - u0));
+    }
+    return keys[keys.length - 1][1];
+  }
+
+  function cancelHop() {
+    if (!hopRun) return;
+    bodyEffects.delete(hopRun.fx);
+    hopRun.timers.forEach(clearTimeout);
+    hopRun = null;
+  }
+
+  function lookToward(vx, vy, ms) {
+    const len = Math.hypot(vx, vy);
+    if (len < 1) return;
+    const a = getStaticPetAnchor();
+    crawlLookUntil = performance.now() + ms;
+    try {
+      window.__jpHandle?.setCursor?.(a.cx + (vx / len) * 170, a.y + a.height / 2 + (vy / len) * 170, false, 0);
+    } catch {}
+  }
+
+  function playHop(h) {
+    cancelHop();
+    stopPendulum();
+    const crouch = Math.max(60, Number(h.crouchMs) || 170);
+    const air = Math.max(120, Number(h.airMs) || 400);
+    const land = Math.max(80, Number(h.landMs) || 220);
+    const total = crouch + air + land;
+    const big = Boolean(h.big);
+    const drop = h.kind === 'drop';
+    const squash = big ? 0.24 : 0.2;
+    const stretch = big ? 0.17 : 0.13;
+    const landSquash = big ? 0.38 : 0.26;
+    const dc = toGroup(h.departContact);
+    const lc = toGroup(h.landContact);
+    const da = axisOf(dc);
+    const la = axisOf(lc);
+    const travel = h.travel || { x: 0, y: 0 };
+    const lean = Math.abs(travel.x) > 4 ? -Math.sign(travel.x) * (h.kind === 'offWall' ? 0.26 : 0.16) : 0;
+    // 挂在顶上松手前：不是压扁，而是被重量往下坠长
+    const crouchEnd = drop ? 1 + 0.16 : 1 - squash;
+    const airStart = axisScale('y', 1 + stretch);
+    const airEndS = 1 + stretch * 0.55;
+
+    const timers = [];
+    timers.push(setTimeout(() => {
+      if (stickTo.blend > 0) releaseStick();
+      lookToward(travel.x, travel.y, air + land);
+    }, crouch));
+    timers.push(setTimeout(() => {
+      if (h.landSide) animateStick({ x: h.landSide.x, y: -h.landSide.y });
+      else if (stickTo.blend > 0) releaseStick();
+      playSfx(h.sfx === 'dun' ? 'dun' : 'hop');
+    }, crouch + air));
+
+    const fx = addBodyEffect(total, (_p, t) => {
+      let sc;          // { sx, sy }
+      let contact = null;
+      let weight = 0;  // 贴面补偿权重：贴着时让接触面不动
+      let rz = 0;
+      if (t < crouch) {
+        const u = t / crouch;
+        sc = axisScale(da, 1 + (crouchEnd - 1) * easeInOutSine(u));
+        contact = dc;
+        weight = 1;
+      } else if (t < crouch + air) {
+        const u = (t - crouch) / air;
+        const mid = axisScale('y', u < 0.55 ? 1 + stretch + (0.02 - stretch) * smooth(Math.min(1, (u - 0.16) / 0.39)) : 1.02 + (airEndS - 1.02) * smooth((u - 0.55) / 0.45));
+        if (u < 0.16) {
+          // 起跳：从贴面方向的压扁过渡到竖直拉长
+          const k = smooth(u / 0.16);
+          const a0 = axisScale(da, crouchEnd);
+          sc = { sx: a0.sx + (airStart.sx - a0.sx) * k, sy: a0.sy + (airStart.sy - a0.sy) * k };
+          contact = dc;
+          weight = 1 - k;
+        } else if (u > 0.82) {
+          // 快落地：转到落点那一面的方向
+          const k = smooth((u - 0.82) / 0.18);
+          const a1 = axisScale(la, airEndS);
+          sc = { sx: mid.sx + (a1.sx - mid.sx) * k, sy: mid.sy + (a1.sy - mid.sy) * k };
+          contact = lc;
+          weight = k;
+        } else {
+          sc = mid;
+        }
+        rz = lean * Math.sin(Math.PI * u);
+      } else {
+        const u = (t - crouch - air) / land;
+        const s = keyed([[0, airEndS], [0.2, 1 - landSquash], [0.48, 1.07], [0.74, 0.97], [1, 1]], u);
+        sc = axisScale(la, s);
+        contact = lc;
+        weight = 1;
+      }
+      let dx = 0;
+      let dy = 0;
+      if (contact && weight > 0) {
+        const along = axisOf(contact) === 'x' ? sc.sx : sc.sy;
+        dx = -contact.x * BODY_R * (along - 1) * weight;
+        dy = -contact.y * BODY_R * (along - 1) * weight;
+      }
+      return { sx: sc.sx, sy: sc.sy, dx, dy, rz };
+    }, () => {
+      if (hopRun && hopRun.fx === fx) hopRun = null;
+    });
+    hopRun = { fx, timers };
   }
 
   // 敲命令：一阵细碎的抖动
@@ -302,7 +432,7 @@
         flashExpression('starry', 1300);
         break;
       case 'agent':
-        playDunDun(1, 0.08);
+        try { window.__daimonPetDebug?.command?.('action', 'wobble'); } catch {}
         break;
     }
   }
@@ -334,9 +464,7 @@
       try { window.__daimonPetDebug?.command?.('action', 'wobble'); } catch {}
       return;
     }
-    const r = Math.random();
-    if (r < 0.45) playDunDun(2, 0.11);
-    else if (r < 0.8) playLookAround();
+    if (Math.random() < 0.7) playLookAround();
     else {
       try { window.__daimonPetDebug?.command?.('action', 'wobble'); } catch {}
     }
@@ -865,6 +993,8 @@
       if (Number(d.dundun) > 0) playDunDun(Number(d.dundun));
       if (typeof d.toolFx === 'string') playToolFx(d.toolFx);
       if (Number(d.pendulum) > 0 && isTopDocked()) startPendulum(Math.min(0.6, Number(d.pendulum)));
+      if (d.hop && typeof d.hop === 'object') playHop(d.hop);
+      if (d.hopCancel) cancelHop();
       if ('crawlMotion' in d) {
         const cm = d.crawlMotion || {};
         try { window.__jpHandle?.setCrawlMotion?.(cm); } catch {}
@@ -982,8 +1112,7 @@
       try { console.log('[shim] dock=' + JSON.stringify(window.__daimonPetDebug?.status?.().dock ?? null)); } catch (e) {}
     }
     if (d.type === 'jellypet:dropped') {
-      // 拖了一段距离后松手、没贴边：落地墩一下
-      if (dragDistance > 40) setTimeout(() => playDunDun(1, 0.1), 40);
+      // 松手后不再原地跳；歇几秒后由主进程的调度自己蹦跳着走
       dragDistance = 0;
       return;
     }
@@ -1071,6 +1200,7 @@
   function beginDrag(x, y) {
     resetSpin();
     stopPendulum();
+    cancelHop();
     releaseStick();
     dragDistance = 0;
     parent.postMessage({ type: 'jellypet:drag-start' }, '*');

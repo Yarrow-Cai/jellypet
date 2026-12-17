@@ -13,7 +13,8 @@ const DEFAULT_CONFIG = Object.freeze({
   agentMix: true,        // 多个 Agent 同时干活时身体混色流动
   agentPalettes: {},     // 用户自定义 Agent 主色 { 'Claude Code': '#e8733a' }
   permissionWaitSec: 60, // 气泡审批等待秒数（0=只展示不拦截）
-  idleAntics: true,      // 空闲时偶尔墩墩 / 倒挂时晃一晃
+  idleAntics: true,      // 空闲时偶尔东张西望 / 倒挂时晃一晃
+  autoHop: true,         // 自动蹦跳移动：平地蹲跳、跳上墙、贴墙跳、跳下来
   edgeCrawl: true,       // 贴边自动爬行
   sound: true,           // Q 弹音效与提醒音
   remindMinutes: 0       // 0=关闭，>0 久坐提醒间隔（分钟）
@@ -52,6 +53,7 @@ const BOOLEAN_KEYS = new Set([
   'agentColors',
   'agentMix',
   'idleAntics',
+  'autoHop',
   'edgeCrawl',
   'sound'
 ]);
